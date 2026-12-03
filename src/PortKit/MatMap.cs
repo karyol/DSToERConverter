@@ -2,14 +2,14 @@ using System.Text.RegularExpressions;
 
 internal sealed class MatMap
 {
-    internal sealed record Row(string Er, int Gx);
+    internal sealed record Row(string Er, int Gx, string? Donor);
 
     private readonly Dictionary<string, Row> _mtd = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, Row> _name = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<(Regex Rx, Row Row)> _mtdRx = new();
     private readonly List<(Regex Rx, Row Row)> _nameRx = new();
 
-    // DS3 trzyma w MTD literalne nawiasy (C[ARSN].mtd) — normalizujemy po obu stronach.
+    // DS3 trzyma w MTD literalne nawiasy (C[ARSN].mtd) - normalizujemy po obu stronach.
     private static string Norm(string s) => s.Replace("[", "").Replace("]", "");
 
     public static MatMap Load(string path)
@@ -33,7 +33,8 @@ internal sealed class MatMap
             if (key.Length == 0)
                 continue;
 
-            var row = new Row(p[1].Trim(), gx);
+            string? donor = p.Length >= 4 && p[3].Trim().Length > 0 ? p[3].Trim() : null;
+            var row = new Row(p[1].Trim(), gx, donor);
             bool byMtd = key.EndsWith(".mtd", StringComparison.OrdinalIgnoreCase);
 
             if (byMtd)
@@ -45,7 +46,7 @@ internal sealed class MatMap
         }
 
         if (loaded == 0)
-            throw new InvalidDataException("matmap bez wpisów");
+            throw new InvalidDataException("matmap bez wpisow");
 
         return map;
     }
@@ -63,7 +64,7 @@ internal sealed class MatMap
                 .Replace(@"\*", ".*").Replace(@"\?", ".") + "$", RegexOptions.IgnoreCase), row));
     }
 
-    // Nazwa ma priorytet: część może dzielić MTD z inną (wings i emissive), a różnić się nazwą.
+    // Nazwa ma priorytet: czesc moze dzielic MTD z inna (wings i emissive), a roznic sie nazwa.
     public Row? Resolve(string? materialName, string mtd) =>
         Match(_name, _nameRx, materialName) ?? Match(_mtd, _mtdRx, mtd);
 

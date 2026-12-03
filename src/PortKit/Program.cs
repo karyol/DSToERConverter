@@ -13,6 +13,7 @@
                 "anibnd" => AniBnd.Run(args),
                 "behbnd" => BehBnd.Run(args),
                 "matlist" => MatList.Run(args),
+                "tpfrename" => TpfRename.Run(args),
                 "check" => Check(),
                 "help" or "-h" or "--help" => Help(),
                 _ => Unknown(args[0])
@@ -51,6 +52,9 @@
 
               matlist  --er <dir> [--filter <tekst>]
                         Listuje wpisy material.matbinbnd.dcx (diagnostyka nazw donorów)
+
+              tpfrename --flver <ds3.flver> --tpf <ds3.tpf> --mats <dir> --out <plik.tpf>
+                        Tworzy TPF z nazwami oczekiwanymi przez matbiny (mapowanie po sufiksach)
 
               check    Wersje bibliotek.
             """);

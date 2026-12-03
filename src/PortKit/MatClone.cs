@@ -12,7 +12,7 @@ internal static class MatClone
 
     private static readonly string[] DonorFallback =
     {
-        "fabric", "Cloak", "fabric_cloth", "Cloak_Cloth", "fabric_norich"
+        "Skin", "fabric", "Cloak", "fabric_cloth", "Cloak_Cloth", "fabric_norich"
     };
 
     private static IBinder? _bnd;
@@ -30,14 +30,14 @@ internal static class MatClone
         string ext = a.Get("ext") ?? "matbin";
 
         if (!File.Exists(mapPath))
-            throw new FileNotFoundException($"brak matmap: {mapPath}");
+            throw new FileNotFoundException($"missing matmap: {mapPath}");
         if (!Directory.Exists(er))
-            throw new DirectoryNotFoundException($"brak ER: {er}");
+            throw new DirectoryNotFoundException($"missing ER: {er}");
         if (!File.Exists(srcFlver))
-            throw new FileNotFoundException($"brak flver: {srcFlver}");
+            throw new FileNotFoundException($"missing flver: {srcFlver}");
 
         Console.WriteLine($"ER: {Path.GetFullPath(er)}");
-        Console.WriteLine($"donor: c{donor:D4}   wyjście: *.{ext}");
+        Console.WriteLine($"donor: c{donor:D4}   output ext: {ext}");
 
         var map = MatMap.Load(mapPath);
         var flver = FLVER2.Read(srcFlver);
@@ -53,7 +53,7 @@ internal static class MatClone
             var row = map.Resolve(m.Name, mtd);
             if (row == null)
             {
-                Console.Error.WriteLine($"  brak wzorca dla MTD {mtd} (materiał {m.Name})");
+                Console.Error.WriteLine($"  no pattern for MTD {mtd} (material {m.Name})");
                 fail++;
                 continue;
             }
@@ -63,7 +63,7 @@ internal static class MatClone
             string outStem = outPath[..^".matxml".Length];
 
             (byte[] Bytes, string Name)? hit = null;
-            foreach (string cand in CandidateNames(Path.GetFileName(outPath), donor))
+            foreach (string cand in CandidateNames(Path.GetFileName(outPath), donor, row.Donor))
             {
                 hit = Locate(er, cand);
                 if (hit != null)
@@ -72,7 +72,7 @@ internal static class MatClone
 
             if (hit == null)
             {
-                Console.Error.WriteLine($"  brak materiału donora dla {matName} (materiał {m.Name})");
+                Console.Error.WriteLine($"  no donor material for {matName} (material {m.Name})");
                 fail++;
                 continue;
             }
@@ -97,7 +97,7 @@ internal static class MatClone
             ok++;
         }
 
-        Console.WriteLine($"gotowe: {ok} materiałów, {fail} błędów -> {matOut}");
+        Console.WriteLine($"done: {ok} materials, {fail} errors -> {matOut}");
         if (fail > 0)
             DumpCandidates(donor);
 
@@ -109,7 +109,6 @@ internal static class MatClone
         .Replace("{CID}", $"c{id:D4}")
         .Replace("{ID}", $"{id:D4}");
 
-    // zachowuje nawiasy formy C[cXXXX]_nazwa
     private static string MatName(string path)
     {
         string stem = Path.GetFileNameWithoutExtension(path);
@@ -119,11 +118,17 @@ internal static class MatClone
         return sb.ToString();
     }
 
-    private static IEnumerable<string> CandidateNames(string outFile, int donor)
+    private static IEnumerable<string> CandidateNames(string outFile, int donor, string? donorName)
     {
         string d = $"c{donor:D4}";
         string stem = Path.GetFileNameWithoutExtension(outFile);
         var names = new List<string>();
+
+        if (donorName != null)
+        {
+            names.Add($"C[{d}]_{donorName}.matbin");
+            names.Add($"C[{d}]_{donorName}.matxml");
+        }
 
         foreach (string ext in new[] { ".matbin", ".matxml" })
         {
@@ -145,7 +150,7 @@ internal static class MatClone
         byte[] f = Encoding.ASCII.GetBytes(from);
         byte[] t = Encoding.ASCII.GetBytes(to);
         if (f.Length != t.Length)
-            throw new ArgumentException("podmiana musi mieć równą długość");
+            throw new ArgumentException("replacement must keep the same length");
 
         for (int i = 0; i <= data.Length - f.Length; i++)
         {
@@ -223,12 +228,12 @@ internal static class MatClone
                 {
                     _bnd = Util.Open(p);
                     _names = _bnd.Files.Select(f => f.Name).ToList();
-                    Console.WriteLine($"archiwum: {Path.GetFileName(p)} ({_names.Count} wpisów)");
+                    Console.WriteLine($"archive: {Path.GetFileName(p)} ({_names.Count} entries)");
                     return _bnd;
                 }
                 catch (Exception e)
                 {
-                    Console.Error.WriteLine($"  nie otwiera {p}: {e.Message}");
+                    Console.Error.WriteLine($"  cannot open {p}: {e.Message}");
                 }
             }
         }
@@ -248,7 +253,7 @@ internal static class MatClone
             .Take(25)
             .ToList();
 
-        Console.Error.WriteLine($"wpisy donora: {hits.Count}");
+        Console.Error.WriteLine($"donor entries: {hits.Count}");
         foreach (string h in hits)
             Console.Error.WriteLine($"  {h}");
     }

@@ -220,13 +220,13 @@
 90 | 183 | 0x2672C207 | 107 | -1 | False
 91 | 184 | 0xB81657A4 | 107 | -1 | False
 # materiały: matbin | gx | mtd_out | mtd_src | name
-0 | 1 | N:\GR\data\Material\mtd\Chr\c9010\c9010_000.matxml | N:\FDP\data\Material\mtd\character\C[ARSN].mtd | 05 - Default
-1 | 2 | N:\GR\data\Material\mtd\Chr\c9010\c9010_100.matxml | N:\FDP\data\Material\mtd\character\C[ARSN]_e.mtd | 07 - Default
-2 | 1 | N:\GR\data\Material\mtd\Chr\c9010\c9010_101.matxml | N:\FDP\data\Material\mtd\character\C[ARSN]_e_Cloth.mtd | body_cloth
-1 | 2 | N:\GR\data\Material\mtd\Chr\c9010\c9010_100.matxml | N:\FDP\data\Material\mtd\character\C[ARSN]_e.mtd | #00# wings
-4 | 0 | N:\GR\data\Material\mtd\Chr\c9010\c9010_200.matxml | N:\FDP\data\Material\mtd\character\C[ARSN]_m.mtd | 08 - Default
-0 | 1 | N:\GR\data\Material\mtd\Chr\c9010\c9010_000.matxml | N:\FDP\data\Material\mtd\character\C[ARSN].mtd | initialShadingGroup
+0 | 0 | N:\GR\data\Material\mtd\Chr\matxml\C[c9010]_body.matxml | N:\FDP\data\Material\mtd\character\C[ARSN].mtd | 05 - Default
+1 | 0 | N:\GR\data\Material\mtd\Chr\matxml\C[c9010]_body_e.matxml | N:\FDP\data\Material\mtd\character\C[ARSN]_e.mtd | 07 - Default
+2 | 0 | N:\GR\data\Material\mtd\Chr\matxml\C[c9010]_cloth.matxml | N:\FDP\data\Material\mtd\character\C[ARSN]_e_Cloth.mtd | body_cloth
+3 | 0 | N:\GR\data\Material\mtd\Chr\matxml\C[c9010]_wings.matxml | N:\FDP\data\Material\mtd\character\C[ARSN]_e.mtd | #00# wings
+4 | 0 | N:\GR\data\Material\mtd\Chr\matxml\C[c9010]_metal.matxml | N:\FDP\data\Material\mtd\character\C[ARSN]_m.mtd | 08 - Default
+0 | 0 | N:\GR\data\Material\mtd\Chr\matxml\C[c9010]_body.matxml | N:\FDP\data\Material\mtd\character\C[ARSN].mtd | initialShadingGroup
 # --- ostrzeżenia ---
 nazwy z podejrzanymi znakami: 0
 osierocone węzły (parent -1): 0
-rozkład gx: gx0=1, gx1=3, gx2=2
+rozkład gx: gx0=6
