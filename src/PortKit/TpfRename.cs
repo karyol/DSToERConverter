@@ -19,12 +19,19 @@ internal static class TpfRename
     public static int Run(string[] argv)
     {
         var a = Args.Parse(argv);
-        string flverPath = a.Require("flver");
+        string convPath = a.Require("flver");
+        string srcPath = a.Get("src") ?? convPath;
         string tpfPath = a.Require("tpf");
         string matsDir = a.Require("mats");
         string outPath = a.Require("out");
 
-        var flver = FLVER2.Read(flverPath);
+        var conv = FLVER2.Read(convPath);
+        var srcFlver = convPath == srcPath ? conv : FLVER2.Read(srcPath);
+
+        if (conv.Materials.Count != srcFlver.Materials.Count)
+            throw new InvalidDataException(
+                $"material count differs: {conv.Materials.Count} vs {srcFlver.Materials.Count}");
+
         var tpf = TPF.Read(tpfPath);
         var platform = Get(tpf, "Platform", default(TPF.TPFPlatform));
 
@@ -32,12 +39,13 @@ internal static class TpfRename
             t => Path.GetFileName(t.Name.Replace('\\', '/')),
             StringComparer.OrdinalIgnoreCase);
 
-        // MTD stem -> lista tekstur zrodlowych materialu
+        // MTD stem z konwersji -> tekstury zrodlowe o tym samym indeksie
         var texByMat = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
-        foreach (var m in flver.Materials)
+        for (int i = 0; i < conv.Materials.Count; i++)
         {
-            string stem = Path.GetFileNameWithoutExtension((m.MTD ?? "").Replace('\\', '/'));
-            texByMat[stem] = m.Textures
+            string stem = Path.GetFileNameWithoutExtension(
+                (conv.Materials[i].MTD ?? "").Replace('\\', '/'));
+            texByMat[stem] = srcFlver.Materials[i].Textures
                 .Select(t => Path.GetFileName((t.Path ?? "").Replace('\\', '/')))
                 .Where(n => n.Length > 0)
                 .ToList();
