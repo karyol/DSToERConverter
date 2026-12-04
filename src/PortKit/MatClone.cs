@@ -82,7 +82,13 @@ internal static class MatClone
 
             if (srcName.EndsWith(".matbin", StringComparison.OrdinalIgnoreCase))
             {
-                blob = ReplaceBytes(blob, $"c{donor:D4}", $"c{model:D4}");
+                string part = Path.GetFileNameWithoutExtension(outPath);
+                int sep = part.IndexOf("]_", StringComparison.Ordinal);
+                if (sep >= 0)
+                    part = part[(sep + 2)..];
+
+                blob = ReplaceAll(blob, $"C[c{donor:D4}]_{row.Donor}", $"C[c{model:D4}]_{part}");
+                blob = ReplaceAll(blob, $"c{donor:D4}", $"c{model:D4}");
                 Console.WriteLine($"  {m.Name}: {srcName} -> {matName}.{ext} (matbin)");
             }
             else
@@ -145,12 +151,18 @@ internal static class MatClone
         return names.Distinct(StringComparer.OrdinalIgnoreCase);
     }
 
-    private static byte[] ReplaceBytes(byte[] data, string from, string to)
+    // matbin trzyma stringi w UTF-16, wiec podmieniamy w obu kodowaniach
+    private static byte[] ReplaceAll(byte[] data, string from, string to)
     {
-        byte[] f = Encoding.ASCII.GetBytes(from);
-        byte[] t = Encoding.ASCII.GetBytes(to);
-        if (f.Length != t.Length)
-            throw new ArgumentException("replacement must keep the same length");
+        data = Replace(data, Encoding.Unicode.GetBytes(from), Encoding.Unicode.GetBytes(to));
+        data = Replace(data, Encoding.ASCII.GetBytes(from), Encoding.ASCII.GetBytes(to));
+        return data;
+    }
+
+    private static byte[] Replace(byte[] data, byte[] f, byte[] t)
+    {
+        if (f.Length == 0 || f.Length != t.Length)
+            return data;
 
         for (int i = 0; i <= data.Length - f.Length; i++)
         {

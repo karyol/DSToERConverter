@@ -1,5 +1,6 @@
 using System.Reflection;
 using System.Text;
+using System.Text.RegularExpressions;
 using SoulsFormats;
 
 internal static class TpfRename
@@ -24,6 +25,7 @@ internal static class TpfRename
         string tpfPath = a.Require("tpf");
         string matsDir = a.Require("mats");
         string outPath = a.Require("out");
+        bool all = a.Has("all");
 
         var conv = FLVER2.Read(convPath);
         var srcFlver = convPath == srcPath ? conv : FLVER2.Read(srcPath);
@@ -52,11 +54,14 @@ internal static class TpfRename
         }
 
         var result = new List<TPF.Texture>();
-        int ok = 0, miss = 0;
+        int ok = 0, miss = 0, shared = 0;
 
         foreach (string matbin in Directory.EnumerateFiles(matsDir, "*.matbin"))
         {
             string matStem = Path.GetFileNameWithoutExtension(matbin);
+            Match idm = Regex.Match(matStem, @"c(\d{4})");
+            string modelTag = idm.Success ? $"c{idm.Groups[1].Value}" : "";
+
             if (!texByMat.TryGetValue(matStem, out var sources))
             {
                 Console.Error.WriteLine($"  no FLVER material for {matStem}");
@@ -66,18 +71,31 @@ internal static class TpfRename
 
             foreach (string want in ExpectedTextures(matbin))
             {
-                string wantStem = Path.GetFileNameWithoutExtension(want);
-                string? srcName = Pick(sources, SuffixOf(wantStem));
-
-                if (srcName == null || !byName.TryGetValue(srcName, out var srcTex))
+                // zasoby wspoldzielone ER ma u siebie - domyslnie ich nie duplikujemy
+                if (!all && modelTag.Length > 0
+                    && !want.Contains(modelTag, StringComparison.OrdinalIgnoreCase))
                 {
-                    Console.Error.WriteLine($"  {wantStem}: no source texture");
+                    shared++;
+                    continue;
+                }
+
+                string? srcName = Pick(sources, SuffixOf(Path.GetFileNameWithoutExtension(want)));
+
+                if (srcName == null)
+                {
+                    Console.Error.WriteLine($"  {want}: no matching source texture");
+                    miss++;
+                    continue;
+                }
+                if (!byName.TryGetValue(srcName, out var srcTex))
+                {
+                    Console.Error.WriteLine($"  {want}: source {srcName} not present in TPF");
                     miss++;
                     continue;
                 }
 
-                result.Add(Clone(srcTex, wantStem + ".tpf", platform));
-                Console.WriteLine($"  {wantStem}.tpf <- {srcName}");
+                result.Add(Clone(srcTex, want, platform));
+                Console.WriteLine($"  {want} <- {srcName}");
                 ok++;
             }
         }
@@ -87,35 +105,45 @@ internal static class TpfRename
             tpf.Textures.Add(t);
 
         tpf.Write(outPath);
-        Console.WriteLine($"done: {ok} textures, {miss} missing -> {outPath}");
+        Console.WriteLine($"done: {ok} textures, {shared} shared skipped, {miss} missing -> {outPath}");
         return ok > 0 ? 0 : 1;
     }
 
     private static IEnumerable<string> ExpectedTextures(string matbin)
     {
         byte[] data = File.ReadAllBytes(matbin);
-        var sb = new StringBuilder();
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-        foreach (byte b in data)
+        foreach (string raw in Encoding.Unicode.GetString(data).Split('\0'))
         {
-            if (b >= 0x20 && b < 0x7F)
-            {
-                sb.Append((char)b);
+            if (!TryName(raw, out string n))
                 continue;
-            }
-
-            string s = sb.ToString();
-            sb.Clear();
-            if (s.Length < 5)
-                continue;
-
-            string name = Path.GetFileName(s.Replace('\\', '/'));
-            if (!name.EndsWith(".tpf", StringComparison.OrdinalIgnoreCase))
-                continue;
-            if (seen.Add(name))
-                yield return name;
+            if (seen.Add(n))
+                yield return n;
         }
+
+        foreach (string raw in Encoding.ASCII.GetString(data).Split('\0'))
+        {
+            if (!TryName(raw, out string n))
+                continue;
+            if (seen.Add(n))
+                yield return n;
+        }
+    }
+
+    private static bool TryName(string raw, out string name)
+    {
+        name = "";
+        string s = raw.Trim();
+        if (s.Length < 6)
+            return false;
+
+        int idx = s.IndexOf(":\\", StringComparison.Ordinal);
+        if (idx is > 0 and < 3)
+            s = s[(idx - 1)..];
+
+        name = Path.GetFileName(s.Replace('\\', '/'));
+        return Regex.IsMatch(name, @"\.(tif|tpf|dds|png|bmp)$", RegexOptions.IgnoreCase);
     }
 
     private static string SuffixOf(string stem)

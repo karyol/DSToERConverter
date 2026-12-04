@@ -14,6 +14,7 @@
                 "behbnd" => BehBnd.Run(args),
                 "matlist" => MatList.Run(args),
                 "tpfrename" => TpfRename.Run(args),
+                "tpflist" => TpfList.Run(args),
                 "check" => Check(),
                 "help" or "-h" or "--help" => Help(),
                 _ => Unknown(args[0])
@@ -55,6 +56,9 @@
 
               tpfrename --flver <ds3.flver> --tpf <ds3.tpf> --mats <dir> --out <plik.tpf>
                         Tworzy TPF z nazwami oczekiwanymi przez matbiny (mapowanie po sufiksach)
+
+              tpflist  --tpf <plik> [--filter <tekst>]
+                        Listuje wpisy TPF (diagnostyka nazw tekstur)
 
               check    Wersje bibliotek.
             """);
