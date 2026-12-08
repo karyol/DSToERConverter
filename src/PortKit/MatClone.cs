@@ -45,6 +45,12 @@ internal static class MatClone
         string matOut = Path.Combine(outDir, "material");
         Directory.CreateDirectory(matOut);
 
+        foreach (string old in Directory.EnumerateFiles(matOut, "*.matbin"))
+            File.Delete(old);
+            
+        foreach (string old in Directory.EnumerateFiles(matOut, "*.matxml"))
+            File.Delete(old);
+
         int ok = 0, fail = 0;
 
         foreach (var m in flver.Materials)

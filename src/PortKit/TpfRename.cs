@@ -10,12 +10,21 @@ internal static class TpfRename
     {
         ["_a"] = new[] { "_a" },
         ["_n"] = new[] { "_n" },
-        ["_m"] = new[] { "_r", "_s", "_a" },
+        ["_m"] = new[] { "_r", "_a" },
         ["_e"] = new[] { "_e", "_a" },
-        ["_r"] = new[] { "_s", "_r", "_a" },
-        ["_s"] = new[] { "_s", "_a" },
+        ["_r"] = new[] { "_r", "_a" },
+        ["_s"] = new[] { "_r", "_a" },
         ["_h"] = new[] { "_n", "_a" }
     };
+
+    private const string Charset = @"[A-Za-z][A-Za-z0-9_ .]*";
+    private const string Suf = @"_(a|n|r|m|e|s|v|d|h|1m|mask1)";
+
+    private static readonly Regex WithExt = new(
+        "^" + Charset + @"\.(tif|tpf|dds|png|bmp)$", RegexOptions.IgnoreCase);
+
+    private static readonly Regex Bare = new(
+        "^" + Charset + Suf + "$", RegexOptions.IgnoreCase);
 
     public static int Run(string[] argv)
     {
@@ -25,7 +34,6 @@ internal static class TpfRename
         string tpfPath = a.Require("tpf");
         string matsDir = a.Require("mats");
         string outPath = a.Require("out");
-        bool all = a.Has("all");
 
         var conv = FLVER2.Read(convPath);
         var srcFlver = convPath == srcPath ? conv : FLVER2.Read(srcPath);
@@ -37,11 +45,10 @@ internal static class TpfRename
         var tpf = TPF.Read(tpfPath);
         var platform = Get(tpf, "Platform", default(TPF.TPFPlatform));
 
-        var byName = tpf.Textures.ToDictionary(
-            t => Path.GetFileName(t.Name.Replace('\\', '/')),
+        var byStem = tpf.Textures.ToDictionary(
+            t => Path.GetFileNameWithoutExtension(t.Name.Replace('\\', '/')),
             StringComparer.OrdinalIgnoreCase);
 
-        // MTD stem z konwersji -> tekstury zrodlowe o tym samym indeksie
         var texByMat = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
         for (int i = 0; i < conv.Materials.Count; i++)
         {
@@ -54,13 +61,12 @@ internal static class TpfRename
         }
 
         var result = new List<TPF.Texture>();
-        int ok = 0, miss = 0, shared = 0;
+        var added = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        int ok = 0, miss = 0, skipped = 0;
 
         foreach (string matbin in Directory.EnumerateFiles(matsDir, "*.matbin"))
         {
             string matStem = Path.GetFileNameWithoutExtension(matbin);
-            Match idm = Regex.Match(matStem, @"c(\d{4})");
-            string modelTag = idm.Success ? $"c{idm.Groups[1].Value}" : "";
 
             if (!texByMat.TryGetValue(matStem, out var sources))
             {
@@ -71,31 +77,35 @@ internal static class TpfRename
 
             foreach (string want in ExpectedTextures(matbin))
             {
-                // zasoby wspoldzielone ER ma u siebie - domyslnie ich nie duplikujemy
-                if (!all && modelTag.Length > 0
-                    && !want.Contains(modelTag, StringComparison.OrdinalIgnoreCase))
-                {
-                    shared++;
-                    continue;
-                }
-
                 string? srcName = Pick(sources, SuffixOf(Path.GetFileNameWithoutExtension(want)));
 
                 if (srcName == null)
                 {
-                    Console.Error.WriteLine($"  {want}: no matching source texture");
-                    miss++;
+                    Console.WriteLine($"  {want}: skipped (shared)");
+                    skipped++;
                     continue;
                 }
-                if (!byName.TryGetValue(srcName, out var srcTex))
+
+                string srcStem = Path.GetFileNameWithoutExtension(srcName);
+                if (!byStem.TryGetValue(srcStem, out var srcTex))
                 {
                     Console.Error.WriteLine($"  {want}: source {srcName} not present in TPF");
                     miss++;
                     continue;
                 }
 
-                result.Add(Clone(srcTex, want, platform));
-                Console.WriteLine($"  {want} <- {srcName}");
+                // matbin moze podawac nazwe bez rozszerzenia - wtedy bierzemy je ze zrodla
+                string entry = Path.HasExtension(want) ? want : want + Path.GetExtension(srcName);
+
+                if (!added.Add(entry))
+                {
+                    Console.WriteLine($"  {entry}: duplicate, first kept");
+                    skipped++;
+                    continue;
+                }
+
+                result.Add(Clone(srcTex, entry, platform));
+                Console.WriteLine($"  {entry} <- {srcName}");
                 ok++;
             }
         }
@@ -105,7 +115,7 @@ internal static class TpfRename
             tpf.Textures.Add(t);
 
         tpf.Write(outPath);
-        Console.WriteLine($"done: {ok} textures, {shared} shared skipped, {miss} missing -> {outPath}");
+        Console.WriteLine($"done: {ok} textures, {skipped} skipped, {miss} missing -> {outPath}");
         return ok > 0 ? 0 : 1;
     }
 
@@ -114,12 +124,20 @@ internal static class TpfRename
         byte[] data = File.ReadAllBytes(matbin);
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-        foreach (string raw in Encoding.Unicode.GetString(data).Split('\0'))
+        // stringi UTF-16 leza pod roznymi offsetami - dekodujemy z 0 i z 1
+        foreach (int shift in new[] { 0, 1 })
         {
-            if (!TryName(raw, out string n))
+            int len = (data.Length - shift) & ~1;
+            if (len <= 0)
                 continue;
-            if (seen.Add(n))
-                yield return n;
+
+            foreach (string raw in Encoding.Unicode.GetString(data, shift, len).Split('\0'))
+            {
+                if (!TryName(raw, out string n))
+                    continue;
+                if (seen.Add(n))
+                    yield return n;
+            }
         }
 
         foreach (string raw in Encoding.ASCII.GetString(data).Split('\0'))
@@ -135,7 +153,13 @@ internal static class TpfRename
     {
         name = "";
         string s = raw.Trim();
-        if (s.Length < 6)
+
+        // chunk zaczyna sie od resztek prefiksu dlugosci
+        int i = 0;
+        while (i < s.Length && (s[i] > 0x7E || s[i] < 0x20))
+            i++;
+        s = s[i..].Trim();
+        if (s.Length < 6 || s.Length > 96)
             return false;
 
         int idx = s.IndexOf(":\\", StringComparison.Ordinal);
@@ -143,7 +167,7 @@ internal static class TpfRename
             s = s[(idx - 1)..];
 
         name = Path.GetFileName(s.Replace('\\', '/'));
-        return Regex.IsMatch(name, @"\.(tif|tpf|dds|png|bmp)$", RegexOptions.IgnoreCase);
+        return WithExt.IsMatch(name) || Bare.IsMatch(name);
     }
 
     private static string SuffixOf(string stem)
