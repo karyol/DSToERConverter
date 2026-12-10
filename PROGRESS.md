@@ -4,45 +4,53 @@
 
 Port Pontiffa Sulyvahna `c5140` (DS3) -> `c9010` (ER), pipeline C#/WinForms `PortGui`.
 Donor: `c2130` (Morgott). Docelowy `NpcParam` `90100000`, `chr\c9010.chrbnd.dcx`.
-Srodowisko: WitchyBND, UXM, Smithbox, SoulsFormatsNEXT.
+Srodowisko: WitchyBND, UXM, Smithbox, SoulsFormatsNEXT, Oodle w `lib/`.
 
 Repo: https://github.com/karyol/DSToERConverter (branch `master`).
 Uklad: `src/` projekty, `data/` zasoby i logi, `lib/` zaleznosci, `bin/` wynik budowy (ignorowany).
-Logi narzedzi: angielskie (unikanie znakow spoza ASCII w skryptach i konsoli).
+Komunikaty narzedzi po angielsku (znaki spoza ASCII psuly skrypty).
+
+## Ustalenia o formacie ER (wazne)
+
+- ER **nie ma** luznych `.matxml` ani `.matbin`; wszystko w `material\allmaterial.matbinbnd.dcx`.
+- MTD w ER: `N:\GR\data\Material\mtd\Chr\matxml\C[cXXXX]_<czesc>.matxml`, `gxIdx` 0.
+- Tekstury w FLVER sa puste; material definiuje matbin (stringi UTF-16).
+- ER chrbnd **nie zawiera** `.tpf`; tekstury ida do `cXXXX_h.texbnd.dcx` / `_l.texbnd.dcx`.
+- ER chrbnd ma wlasny format hkx (`cXXXX.hkx`, `cXXXX_c.hkx`) — DS3-owe pliki zawieszaja wczytywanie.
+- Szkielet ER lezy w chrbnd, nie w anibnd.
 
 ## Zrobione
 
-- `FlverConv`: flagi wg struktury, matmap z wildcardami, naprawa nazw UTF-16, synteza `NameHash`,
-  attach, `--rebuild-links`, audyt UTF-8 bez BOM, indeksy przez `S(int)`, siatki tylko na `Master`.
-- Format MTD zgodny z ER: `N:\GR\data\Material\mtd\Chr\matxml\C[cXXXX]_<czesc>.matxml`, `gxIdx` 0,
-  sciezki tekstur w FLVER czyszczone (material definiuje matbin).
-- `MatClone`: dopasowanie po nazwie przed MTD, odczyt materialow z `allmaterial.matbinbnd.dcx`,
-  podmiana `c2130`->`c9010` na bajtach matbin, `--ext` (domyslnie matbin), lanscuch zapasowy.
-- `MatList` do listowania wpisow archiwum materialow.
-- `SoulsFormats.dll` w `lib/`, wspolny `bin/`, `build.ps1`, `Settings` sam znajduje narzedzia i `data/`.
-- Oodle (`oo2core_6_win64.dll`) w `lib/`, kopiowane do `bin/` przez `build.ps1`.
-- Etap A przeszedl na starej wersji: 126 wezlow, 18 `Disabled`, 6 siatek, 6 materialow, 92 dummy,
-  zero osieroconych, hashe niezerowe.
+- `FlverConv`: flagi wg struktury, matmap z wildcardami i kolumna donor, naprawa nazw UTF-16,
+  synteza `NameHash`, attach, `--rebuild-links`, audyt UTF-8 bez BOM, indeksy przez `S(int)`.
+- Format MTD i puste tekstury zgodne z ER; `Verify` 23 testy, wszystkie przechodza na c9010.
+- `MatClone`: dopasowanie po nazwie przed MTD, odczyt z `allmaterial.matbinbnd.dcx`,
+  podmiany UTF-16 (`c2130`->`c9010`, `SourcePath`), `--ext matbin`, czyszczenie katalogu wyjscia.
+- `TpfRename`: mapowanie sufiksow DS3->ER, dekodowanie UTF-16 z offsetow 0/1, deduplikacja nazw.
+- `MatList`, `TpfList` (diagnostyka), `AniBnd` czyta szkielet donora z chrbnd.
+- `build.ps1` z kopiowaniem Oodle, wspolny `bin/`, `Settings` sam znajduje narzedzia i `data/`.
+- Matmapa zmapowana na realne materialy: miecze `_metal`/`WP_A_0123_metal`, cialo `_body`/`Skin`,
+  zbroja `_armor_e`/`Eye`, `_armor_cloth`/`fabric_cloth`, skrzydla `_wings`/`Cloak`.
+- Chrbnd budowany na kontenerze ER (`c2130`), hkx donora, FLVER podmieniony.
+- Model wczytuje sie w Model Editorze Smithboxa.
 
 ## Otwarte
 
-- Nazwy wpisow donora `c2130` nieznane -> uruchomic `matlist`, ustawic lanscuch na realne nazwy.
-- Etap A nie powtorzony po zmianie formatu MTD i czyszczeniu tekstur.
-- Wpisy TPF nie sa przemianowywane: matbin wskazuje `c9010_*`, TPF z DS3 ma `c5140_*`.
-- Luzne `.matbin` trzeba dopakowac do `material.matbinbnd.dcx`; ER nie czyta ich z `mod\material`.
-- `--attach-orphans` vs `--attach-master` — ocena wizualna, wybor domyslnego.
-- `initialShadingGroup` dzieli matbin z `05 - Default` — do potwierdzenia.
+- Zwis gry na ekranie wczytywania — diagnoza w toku (podejrzenie: anibnd bez donora, brak texbnd).
+- Brak `c9010_h.texbnd.dcx` — model renderuje sie czarno.
+- `initialShadingGroup` dzieli matbin z materialem miecza — do potwierdzenia.
+- Deduplikacja tekstur zlepia skrzydla ze zbroja (te same nazwy u donora).
+- File Browser Smithboxa nie listuje zawartosci chrbnd, mimo ze Model Editor go otwiera.
 
-## Następne
+## Nastepne
 
-1. `build.ps1` + `matlist --filter 2130`, wyslac liste.
-2. Etap A od nowa, przeglad audytu.
-3. Etap B, przeglad `data/logs/c9010.matclone.log`.
-4. TPF + pakowanie materialow.
-5. Kontrola w Smithboxie, potem end-to-end przez `PortGui` na `c1100`, potem `c5140`.
+1. `anibnd` z donorem, podmiana w modzie, test w grze.
+2. Jesli nadal zwis: zdjecie `behbnd`, potem paramow, az do izolacji.
+3. `c9010_h.texbnd.dcx` z naszym TPF na kontenerze donora.
+4. Dopiero potem paramy, AI, retarget animacji.
 
 ## Fakty
 
 - `c3010` nie istnieje w DS3; odpowiedniki `c1100`, `c5010`.
-- ER nie ma luznych `.matxml`/`.matbin` — wszystko w `material\allmaterial.matbinbnd.dcx`.
+- Tekstury DS3 sa w `c5140.texbnd.dcx`, nie w chrbnd.
 - Dumpy wejsciowe bywaja puste lub UTF-16 — uzywac audytu.
