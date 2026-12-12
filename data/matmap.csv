@@ -1,9 +1,8 @@
-# DS3 materiał ; materiał donora ; ER MATXML ; gxIndex
-# tokeny: {CID} = cXXXX, {CIDU} = CXXXX, {ID} = XXXX
-# dopasowanie po nazwie materiału, w drugiej kolejności po nazwie pliku MTD
-# indeks matbinu ustawiany automatycznie (pierwsze wystąpienie nazwy)
-body;Skin;N:\GR\data\Material\mtd\Chr\matxml\C[{CID}]_Skin.matxml;0
-armor_e;Eye;N:\GR\data\Material\mtd\Chr\matxml\C[{CID}]_Eye.matxml;0
-armor_cloth;fabric_cloth;N:\GR\data\Material\mtd\Chr\matxml\C[{CID}]_fabric_cloth.matxml;0
-wings;Cloak;N:\GR\data\Material\mtd\Chr\matxml\C[{CID}]_Cloak.matxml;0
-metal;WP_A_0123_metal;N:\GR\data\Material\mtd\Chr\matxml\C[{CID}]_WP_A_0123_metal.matxml;0
+# nazwa materiału ; DS3 MTD ; ER MATXML ; gx
+# nazwa ma pierwszeństwo, bo MTD się powtarzają (mat0 i mat5 mają ten sam klucz)
+05 - Default;C[ARSN].mtd;N:\GR\data\Material\mtd\Chr\matxml\C[{CID}]_fabric.matxml;0
+07 - Default;C[ARSN]_e.mtd;N:\GR\data\Material\mtd\Chr\matxml\C[{CID}]_fabric_norich.matxml;0
+body_cloth;C[ARSN]_e_Cloth.mtd;N:\GR\data\Material\mtd\Chr\matxml\C[{CID}]_fabric_cloth.matxml;0
+#00# wings;C[ARSN]_e.mtd;N:\GR\data\Material\mtd\Chr\matxml\C[{CID}]_Fabric_fur_cloth.matxml;0
+08 - Default;C[ARSN]_m.mtd;N:\GR\data\Material\mtd\Chr\matxml\C[{CID}]_Skin.matxml;1
+initialShadingGroup;C[ARSN].mtd;N:\GR\data\Material\mtd\Chr\matxml\C[{CID}]_Cloak.matxml;0

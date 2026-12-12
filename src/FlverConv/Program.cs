@@ -1,9 +1,11 @@
 ﻿// FlverConv — konwersja FLVER 0x20014 (DS3) -> 0x2001A (ER)
-// Użycie: FlverConv <in.flver> <out.flver> <matmap.csv> [--model 9010] [--bones-map plik.csv] [--dedupe]
-//         FlverConv <in.flver> --dump-bones <plik.txt>
+// Użycie: FlverConv <in.flver> <out.flver> <matmap.csv> [--model 9010] [--audit raport.txt]
+//         [--no-hash] [--rename-dummies] [--attach-orphans] [--rebuild-links] [--dump-mats]
+//         [--bones-map data/bones/c5140-c2130.csv]
 using SoulsFormats;
 using System.Globalization;
 using System.Text;
+using System.Text.RegularExpressions;
 
 internal static class Program
 {
@@ -18,36 +20,24 @@ internal static class Program
 
     private static int Main(string[] args)
     {
-        if (args.Length < 1)
+        if (args.Length < 3)
         {
-            Usage();
+            Console.Error.WriteLine(
+                "FlverConv <in.flver> <out.flver> <matmap.csv> [--model 9010] [--audit raport.txt] " +
+                "[--no-hash] [--rename-dummies] [--attach-orphans] [--rebuild-links] [--dump-mats] " +
+                "[--bones-map mapa.csv]");
             return 2;
         }
 
         string inPath = args[0];
-        if (!File.Exists(inPath))
-        {
-            Console.Error.WriteLine($"brak pliku wejściowego: {Path.GetFullPath(inPath)}");
-            return 2;
-        }
-
-        string? dumpPath = GetOpt(args, "--dump-bones");
-        if (dumpPath != null)
-        {
-            DumpBones(inPath, dumpPath);
-            return 0;
-        }
-
-        if (args.Length < 3)
-        {
-            Usage();
-            return 2;
-        }
-
         string outPath = args[1];
         string mapPath = args[2];
-        bool dedupe = HasFlag(args, "--dedupe");
-        string? bonesMapPath = GetOpt(args, "--bones-map");
+
+        if (!File.Exists(inPath))
+        {
+            Console.Error.WriteLine($"brak pliku wejściowego: {inPath}");
+            return 2;
+        }
 
         int model;
         try
@@ -63,6 +53,14 @@ internal static class Program
             return 2;
         }
 
+        string? auditPath = GetOpt(args, "--audit");
+        string? bonesPath = GetOpt(args, "--bones-map");
+        bool hashDummies = !args.Contains("--no-hash");
+        bool renameDummies = args.Contains("--rename-dummies");
+        bool attachOrphans = args.Contains("--attach-orphans");
+        bool rebuildLinks = args.Contains("--rebuild-links") || attachOrphans;
+        bool dumpMats = args.Contains("--dump-mats");
+
         FLVER2 f = FLVER2.Read(inPath);
         if (f.Header.Version != SrcVersion)
             Console.Error.WriteLine($"uwaga: wersja {f.Header.Version:X}, oczekiwano {SrcVersion:X}");
@@ -70,30 +68,70 @@ internal static class Program
         Console.WriteLine($"model docelowy: c{model:D4}");
         Console.WriteLine($"tryb stringów wejścia: Unicode={f.Header.Unicode}");
 
-        FixShiftJisNames(f);
+        if (f.Nodes.Count > short.MaxValue)
+        {
+            Console.Error.WriteLine(
+                $"błąd: {f.Nodes.Count} węzłów przekracza zakres short ({short.MaxValue})");
+            return 3;
+        }
+
+        int repaired = NormalizeNames(f);
+        if (repaired > 0)
+            Console.WriteLine($"naprawiono nazw z UTF-16-bajtów: {repaired}");
+
+        // źródłowe MTD do audytu (przed nadpisaniem)
+        var srcMtd = f.Materials.Select(m => m.MTD ?? "").ToArray();
+
         f.Header.Version = DstVersion;
         f.Header.Unicode = true;
         f.Header.BigEndian = false;
 
-        // --- bones-map: przed flagami, żeby DummyOwner liczyło się z docelowych nazw ---
-        if (bonesMapPath != null)
-        {
-            if (!File.Exists(bonesMapPath))
-            {
-                Console.Error.WriteLine($"brak pliku bones-map: {Path.GetFullPath(bonesMapPath)}");
-                return 2;
-            }
-            ApplyBoneMap(f, bonesMapPath, dedupe);
-        }
-
         var map = LoadMatMap(mapPath);
-        Console.WriteLine($"matmap: wczytano {map.Count} wpisów");
 
         var meshNodes = new HashSet<int>(f.Meshes.Select(m => m.NodeIndex));
         var dummyParents = new HashSet<int>(f.Dummies
-            .Select(d => (int)d.ParentBoneIndex).Where(i => i >= 0));
+            .SelectMany(d => new[] { (int)d.ParentBoneIndex, (int)d.AttachBoneIndex })
+            .Where(i => i >= 0));
 
+        // block Disabled wyznaczamy na oryginalnych flagach, zanim cokolwiek zmienimy
         int disabledFirst = FindDisabledBlockStart(f);
+
+        // kolejność jest istotna:
+        // 1) podpięcie osieroconych musi widzieć ORYGINALNE nazwy (hood/fga/オブジェクト),
+        // 2) rename dummy'ów musi objąć też nazwy-śmieci, zanim trafią do mapy kości,
+        // 3) mapa kości pracuje na nazwach donorowych,
+        // 4) na końcu rozbrajamy ewentualne kolizje.
+        if (attachOrphans)
+        {
+            int moved = AttachOrphans(f);
+            Console.WriteLine($"podpięto osieroconych węzłów: {moved}");
+        }
+
+        if (renameDummies)
+        {
+            int renamed = RenameDummyNodes(f, dummyParents);
+            Console.WriteLine($"przemianowano węzłów dummy: {renamed}");
+        }
+
+        if (bonesPath != null)
+        {
+            try
+            {
+                ApplyBoneMap(f, bonesPath);
+            }
+            catch (Exception e) when (e is IOException or InvalidDataException)
+            {
+                Console.Error.WriteLine(e.Message);
+                return 2;
+            }
+        }
+
+        int disambiguated = DisambiguateNodeNames(f);
+        if (disambiguated > 0)
+            Console.WriteLine($"rozbitych kolizji nazw: {disambiguated}");
+
+        if (rebuildLinks)
+            RebuildLinks(f);
 
         // --- flagi węzłów ---
         for (int i = 0; i < f.Nodes.Count; i++)
@@ -126,59 +164,72 @@ internal static class Program
         // --- GX ---
         f.GXLists.Clear();
         int gxCount = 1;
-        foreach (var e in map.Values)
+        foreach (var e in map.Entries)
             if (e.GX + 1 > gxCount)
                 gxCount = e.GX + 1;
         for (int i = 0; i < gxCount; i++)
             f.GXLists.Add(new FLVER2.GXList());
 
         // --- materiały ---
-        string[] keys = f.Materials.Select(m => Path.GetFileName(m.MTD ?? "")).ToArray();
+        if (dumpMats)
+        {
+            Console.WriteLine("materiały źródłowe:");
+            for (int i = 0; i < f.Materials.Count; i++)
+                Console.WriteLine($"  [{i}] name='{f.Materials[i].Name}' mtd='{srcMtd[i]}'");
+        }
+
+        string[] keys = f.Materials.Select((m, i) => Path.GetFileName(srcMtd[i])).ToArray();
         int unmatched = 0;
 
         for (int i = 0; i < f.Materials.Count; i++)
         {
             FLVER2.Material m = f.Materials[i];
-            string key = keys[i];
             int first = Array.FindIndex(keys, k =>
-                string.Equals(k, key, StringComparison.OrdinalIgnoreCase));
+                string.Equals(k, keys[i], StringComparison.OrdinalIgnoreCase));
 
-            if (map.TryGetValue(key, out var e)
-                || map.TryGetValue("n:" + (m.Name ?? ""), out e))
+            // nazwa materiału ma pierwszeństwo — MTD jest tylko fallbackiem,
+            // bo mat0 i mat5 dzielą ten sam klucz MTD
+            MapEntry? hit = null;
+            string via = "";
+            if (map.TryMatchName(m.Name ?? "", out MapEntry byName))
             {
-                m.MTD = Resolve(e.Path, model);
+                hit = byName;
+                via = "nazwa";
+            }
+            else if (map.TryMatchMtd(keys[i], out MapEntry byMtd))
+            {
+                hit = byMtd;
+                via = "mtd";
+            }
+
+            if (hit != null)
+            {
+                string raw = Resolve(hit.Path, model);
+                m.MTD = NormalizeMtd(raw, out bool changed);
+                if (changed)
+                    Console.WriteLine($"  [{i}] ścieżka poprawiona: {raw} -> {m.MTD}");
                 m.Index = first >= 0 ? first : i;
-                m.GXIndex = e.GX >= 0 && e.GX < gxCount ? e.GX : 0;
-                Console.WriteLine($"  [{i}] {key} -> {m.MTD} (matbin {m.Index}, gx {m.GXIndex})");
+                m.GXIndex = hit.GX >= 0 && hit.GX < gxCount ? hit.GX : 0;
+                Console.WriteLine($"  [{i}] {via}:{m.Name} -> {m.MTD} (matbin {m.Index}, gx {m.GXIndex})");
             }
             else
             {
                 unmatched++;
-                string raw = m.MTD ?? "";
-                m.MTD = Resolve($"N:\\GR\\data\\Material\\mtd\\Chr\\{{CID}}\\{{CID}}_mat{i}.matxml", model);
+                m.MTD = Resolve(
+                    "N:\\GR\\data\\Material\\mtd\\Chr\\{CID}\\{CID}_mat" + i + ".matxml", model);
                 m.Index = first >= 0 ? first : i;
                 m.GXIndex = 0;
-                Console.Error.WriteLine($"  brak wpisu: [{i}] name='{m.Name}' key='{key}' raw='{raw}'");
+                Console.Error.WriteLine($"  brak wpisu: [{i}] name='{m.Name}' mtd='{m.MTD}' key='{keys[i]}'");
             }
         }
         if (unmatched > 0)
-            Console.Error.WriteLine($"UWAGA: {unmatched} materiałów bez wpisu w matmap.csv — użyto ścieżek zastępczych");
+            Console.Error.WriteLine(
+                $"UWAGA: {unmatched} materiałów bez wpisu w matmap.csv — użyto ścieżek zastępczych");
 
-        // --- dummies: hash z faktycznej kości-rodzica ---
-        int rehashed = 0;
-        foreach (var d in f.Dummies)
-        {
-            if (d.ParentBoneIndex >= 0 && d.ParentBoneIndex < f.Nodes.Count)
-            {
-                uint h = Crc32(f.Nodes[d.ParentBoneIndex].Name);
-                if (d.NameHash != h)
-                {
-                    d.NameHash = (int)h;
-                    rehashed++;
-                }
-            }
-        }
-        Console.WriteLine($"dummies: przeliczono {rehashed} hashy z ParentBoneIndex");
+        // --- dummies: hash z nazwy rodzica + ReferenceID ---
+        // MUSI być po wszystkich zmianach nazw, inaczej hashe rozjadą się z Verify.
+        if (hashDummies)
+            HashDummies(f);
 
         // --- SkeletonSet ---
         BuildSkeletons(f);
@@ -191,176 +242,23 @@ internal static class Program
         Console.WriteLine($"  węzły={f.Nodes.Count} (Disabled={disabled}) siatki={f.Meshes.Count} " +
                           $"materiały={f.Materials.Count} dummies={f.Dummies.Count} GXLists={f.GXLists.Count}");
 
+        if (auditPath != null)
+        {
+            WriteAudit(auditPath, f, srcMtd);
+            Console.WriteLine($"audit: {auditPath}");
+        }
+
         Console.WriteLine("weryfikacja round-trip:");
-        bool ok = Verify(outPath, f.Nodes.Count, disabled);
+        bool ok = Verify(outPath, f.Nodes.Count, disabled, f.Dummies.Count, hashDummies);
         return ok ? 0 : 1;
     }
 
-    private static void Usage()
+    private static short S(int v)
     {
-        Console.Error.WriteLine("FlverConv <in.flver> <out.flver> <matmap.csv> [--model 9010] [--bones-map plik.csv] [--dedupe]");
-        Console.Error.WriteLine("FlverConv <in.flver> --dump-bones <plik.txt>");
+        if (v < short.MinValue || v > short.MaxValue)
+            throw new InvalidOperationException($"indeks {v} nie mieści się w short");
+        return (short)v;
     }
-
-    // ---------- bones-map ----------
-
-    private static void ApplyBoneMap(FLVER2 f, string mapPath, bool dedupe)
-    {
-        var entries = new List<(string Src, string Tgt)>();
-        foreach (string raw in File.ReadAllLines(mapPath))
-        {
-            string line = raw.Trim();
-            if (line.Length == 0 || line[0] == '#')
-                continue;
-            string[] p = line.Split(';');
-            if (p.Length < 2)
-                continue;
-            string s = p[0].Trim();
-            string t = p[1].Trim();
-            if (s.Length == 0 || t.Length == 0 || string.Equals(s, t, StringComparison.Ordinal))
-                continue;
-            entries.Add((s, t));
-        }
-
-        if (entries.Count == 0)
-        {
-            Console.Error.WriteLine($"UWAGA: {mapPath} nie zawiera żadnego wpisu");
-            return;
-        }
-
-        var byName = new Dictionary<string, List<int>>(StringComparer.Ordinal);
-        for (int i = 0; i < f.Nodes.Count; i++)
-        {
-            string n = f.Nodes[i].Name ?? "";
-            if (!byName.TryGetValue(n, out var lst))
-                byName[n] = lst = new List<int>(1);
-            lst.Add(i);
-        }
-
-        var sources = new HashSet<string>(entries.Select(e => e.Src), StringComparer.Ordinal);
-        var targets = new HashSet<string>(entries.Select(e => e.Tgt), StringComparer.Ordinal);
-
-        int missing = 0, renamed = 0, collisions = 0;
-        var renames = new List<(int Index, string Old, string New)>();
-
-        foreach (var (src, tgt) in entries)
-        {
-            if (!byName.TryGetValue(src, out var idxs) || idxs.Count == 0)
-            {
-                missing++;
-                Console.Error.WriteLine($"  bones-map: brak kości źródłowej '{src}' (docelowa '{tgt}')");
-                continue;
-            }
-
-            if (idxs.Count > 1)
-                Console.Error.WriteLine($"  bones-map: '{src}' występuje {idxs.Count}× — przemianowuję wszystkie");
-
-            if (byName.TryGetValue(tgt, out var taken))
-            {
-                foreach (int t in taken)
-                {
-                    string tn = f.Nodes[t].Name ?? "";
-                    if (sources.Contains(tn) && !string.Equals(tn, src, StringComparison.Ordinal))
-                        continue;               // ta kość też zostanie przemianowana
-                    if (string.Equals(tn, src, StringComparison.Ordinal))
-                        continue;               // ta sama kość
-                    collisions++;
-                    Console.Error.WriteLine($"  bones-map: KOLIZJA '{src}' -> '{tgt}', nazwę trzyma już węzeł [{t}]");
-                }
-            }
-
-            foreach (int idx in idxs)
-            {
-                string old = f.Nodes[idx].Name ?? "";
-                f.Nodes[idx].Name = tgt;
-                renames.Add((idx, old, tgt));
-                renamed++;
-            }
-        }
-
-        Console.WriteLine($"bones-map: {entries.Count} wpisów, przemianowano {renamed} kości, " +
-                          $"brakujących {missing}, kolizji {collisions}");
-
-        // duplikaty po zmianie
-        var dupes = f.Nodes.Select((n, i) => new { Name = n.Name ?? "", i })
-            .GroupBy(x => x.Name, StringComparer.Ordinal)
-            .Where(g => g.Count() > 1)
-            .ToList();
-
-        if (dupes.Count > 0)
-        {
-            Console.Error.WriteLine($"bones-map: {dupes.Count} zduplikowanych nazw po zmianie");
-            foreach (var g in dupes)
-                Console.Error.WriteLine($"  duplikat '{g.Key}' w węzłach: {string.Join(", ", g.Select(x => x.i))}");
-
-            if (dedupe)
-            {
-                foreach (var g in dupes)
-                {
-                    int k = 1;
-                    foreach (var x in g.Skip(1))
-                    {
-                        string nn = $"{g.Key}_{++k}";
-                        while (f.Nodes.Any(n => string.Equals(n.Name, nn, StringComparison.Ordinal)))
-                            nn = $"{g.Key}_{++k}";
-                        Console.Error.WriteLine($"  --dedupe: [{x.i}] '{g.Key}' -> '{nn}'");
-                        f.Nodes[x.i].Name = nn;
-                    }
-                }
-            }
-        }
-
-        // sanity: czy cele w ogóle istnieją
-        foreach (string t in targets)
-            if (!f.Nodes.Any(n => string.Equals(n.Name, t, StringComparison.Ordinal)))
-                Console.Error.WriteLine($"  bones-map: UWAGA cel '{t}' nie istnieje po zmianie");
-    }
-
-    private static void DumpBones(string inPath, string dumpPath)
-    {
-        FLVER2 f = FLVER2.Read(inPath);
-        Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(dumpPath))!);
-
-        var sb = new StringBuilder();
-        sb.AppendLine("# idx;name;flags;parent");
-        for (int i = 0; i < f.Nodes.Count; i++)
-            sb.AppendLine($"{i};{f.Nodes[i].Name};{f.Nodes[i].Flags};{f.Nodes[i].ParentIndex}");
-        File.WriteAllText(dumpPath, sb.ToString());
-
-        var dupes = f.Nodes.Select((n, i) => new { Name = n.Name ?? "", i })
-            .GroupBy(x => x.Name, StringComparer.Ordinal)
-            .Where(g => g.Count() > 1)
-            .ToList();
-
-        Console.WriteLine($"zrzut kości: {dumpPath} (węzły={f.Nodes.Count}, duplikaty={dupes.Count})");
-        foreach (var g in dupes)
-            Console.WriteLine($"  duplikat '{g.Key}' w węzłach: {string.Join(", ", g.Select(x => x.i))}");
-    }
-
-    private static readonly uint[] CrcTable = BuildCrcTable();
-
-    private static uint[] BuildCrcTable()
-    {
-        var t = new uint[256];
-        for (uint i = 0; i < 256; i++)
-        {
-            uint c = i;
-            for (int k = 0; k < 8; k++)
-                c = (c & 1) != 0 ? 0xEDB88320u ^ (c >> 1) : c >> 1;
-            t[i] = c;
-        }
-        return t;
-    }
-
-    private static uint Crc32(string s)
-    {
-        uint c = 0xFFFFFFFFu;
-        foreach (byte b in Encoding.UTF8.GetBytes(s))
-            c = CrcTable[(c ^ b) & 0xFF] ^ (c >> 8);
-        return c ^ 0xFFFFFFFFu;
-    }
-
-    // ---------- reszta ----------
 
     private static string Resolve(string template, int model) => template
         .Replace("{CID}", $"c{model:D4}")
@@ -382,9 +280,32 @@ internal static class Program
         return i >= 0 && i + 1 < args.Length ? args[i + 1] : null;
     }
 
-    private static bool HasFlag(string[] args, string key) => Array.IndexOf(args, key) >= 0;
+    // C[cc9010]_body.matxml -> c9010_body.matxml ; zachowuje katalog i rozszerzenie.
+    private static string NormalizeMtd(string path, out bool changed)
+    {
+        changed = false;
+        string dir = Path.GetDirectoryName(path) ?? "";
+        string file = Path.GetFileName(path);
+        string ext = Path.GetExtension(file);
+        string stem = Path.GetFileNameWithoutExtension(file);
 
-    private static bool Verify(string path, int expectedNodes, int expectedDisabled)
+        string norm = stem.Replace("[", "").Replace("]", "");
+        Match m = Regex.Match(norm, @"^[Cc]+(\d{1,4})(_.*)?$");
+        if (m.Success)
+        {
+            string candidate = "c" + m.Groups[1].Value + (m.Groups[2].Success ? m.Groups[2].Value : "");
+            string rebuilt = Path.Combine(dir, candidate + ext);
+            if (!string.Equals(rebuilt, path, StringComparison.Ordinal))
+            {
+                changed = true;
+                return rebuilt;
+            }
+        }
+        return path;
+    }
+
+    private static bool Verify(string path, int expectedNodes, int expectedDisabled,
+                               int expectedDummies, bool checkHashes)
     {
         FLVER2 r = FLVER2.Read(path);
         bool ok = true;
@@ -400,6 +321,7 @@ internal static class Program
         Check("0 węzłów z flagami 0", r.Nodes.All(n => n.Flags != 0));
         Check($"Disabled={r.Nodes.Count(n => n.Flags == FLVER.Node.NodeFlags.Disabled)} (oczekiwano {expectedDisabled})",
             r.Nodes.Count(n => n.Flags == FLVER.Node.NodeFlags.Disabled) == expectedDisabled);
+        Check($"dummies={r.Dummies.Count} (oczekiwano {expectedDummies})", r.Dummies.Count == expectedDummies);
         Check("SkeletonSet: BaseSkeleton == AllSkeletons == Nodes",
             r.Skeletons != null
             && r.Skeletons.BaseSkeleton.Count == r.Nodes.Count
@@ -410,18 +332,20 @@ internal static class Program
         Check("brak MTD z niepodstawionym tokenem",
             r.Materials.All(m => !m.MTD.Contains('{') && !m.MTD.Contains('}')));
 
-        var dupes = r.Nodes.Select((n, i) => new { Name = n.Name ?? "", i })
-            .GroupBy(x => x.Name, StringComparer.Ordinal)
-            .Where(g => g.Count() > 1)
-            .ToList();
-        Check($"brak zduplikowanych nazw kości ({dupes.Count})", dupes.Count == 0);
-        foreach (var g in dupes)
-            Console.WriteLine($"       duplikat '{g.Key}' w węzłach: {string.Join(", ", g.Select(x => x.i))}");
+        var dupes = r.Nodes.GroupBy(n => n.Name, StringComparer.OrdinalIgnoreCase)
+            .Where(g => g.Count() > 1).Select(g => g.Key).ToList();
+        Check($"brak zduplikowanych nazw kości ({dupes.Count}" +
+              (dupes.Count > 0 ? ": " + string.Join(", ", dupes) : "") + ")", dupes.Count == 0);
 
-        var badHash = r.Dummies.Count(d =>
-            d.ParentBoneIndex >= 0 && d.ParentBoneIndex < r.Nodes.Count
-            && d.NameHash != Crc32(r.Nodes[d.ParentBoneIndex].Name));
-        Check($"hashe dummy zgodne z nazwami kości (złych {badHash})", badHash == 0);
+        if (checkHashes)
+        {
+            var bad = new List<int>();
+            for (int i = 0; i < r.Dummies.Count; i++)
+                if (r.Dummies[i].NameHash != DummyHash(r, r.Dummies[i]))
+                    bad.Add(i);
+            Check($"hashe dummy zgodne z nazwami kości (złych {bad.Count}" +
+                  (bad.Count > 0 ? ": " + string.Join(", ", bad.Take(12)) : "") + ")", bad.Count == 0);
+        }
 
         return ok;
     }
@@ -432,6 +356,132 @@ internal static class Program
         while (i >= 0 && f.Nodes[i].Flags.HasFlag(FLVER.Node.NodeFlags.Disabled))
             i--;
         return i + 1;
+    }
+
+    private static int AttachOrphans(FLVER2 f)
+    {
+        int head = f.Nodes.FindIndex(n => n.Name.Equals("Head", StringComparison.OrdinalIgnoreCase));
+        int spine2 = f.Nodes.FindIndex(n => n.Name.Equals("Spine2", StringComparison.OrdinalIgnoreCase));
+        int pelvis = f.Nodes.FindIndex(n => n.Name.Equals("Pelvis", StringComparison.OrdinalIgnoreCase));
+        const int master = 0;
+        int changed = 0;
+
+        for (int i = 1; i < f.Nodes.Count; i++)
+        {
+            FLVER.Node n = f.Nodes[i];
+            if (n.ParentIndex >= 0 || n.Flags.HasFlag(FLVER.Node.NodeFlags.Disabled))
+                continue;
+
+            int p;
+            if (n.Flags.HasFlag(FLVER.Node.NodeFlags.Mesh))
+                p = master;
+            else if (n.Name.Contains("hood", StringComparison.OrdinalIgnoreCase))
+                p = head >= 0 ? head : master;
+            else if (n.Name.StartsWith("fga", StringComparison.OrdinalIgnoreCase)
+                     || n.Name.StartsWith("オブジェクト", StringComparison.Ordinal))
+                p = spine2 >= 0 ? spine2 : (pelvis >= 0 ? pelvis : master);
+            else
+                p = master;
+
+            n.ParentIndex = S(p);
+            changed++;
+            Console.WriteLine($"  podpięto [{i}] '{n.Name}' -> [{p}]");
+        }
+
+        return changed;
+    }
+
+    // Rename obejmuje TYLKO węzły, które są rodzicami/attach-targetami dummy'ów
+    // i jednocześnie: nazywają się Dummy*, mają nazwę-śmieć (znaki spoza ASCII)
+    // albo są zduplikowane. Dzięki temu "Head" (72) zostaje "Head".
+    private static int RenameDummyNodes(FLVER2 f, HashSet<int> dummyParents)
+    {
+        var dupNames = f.Nodes
+            .GroupBy(n => n.Name ?? "", StringComparer.OrdinalIgnoreCase)
+            .Where(g => g.Count() > 1)
+            .Select(g => g.Key)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        int n = 0;
+        foreach (int idx in dummyParents.OrderBy(x => x))
+        {
+            if (idx < 0 || idx >= f.Nodes.Count)
+                continue;
+
+            FLVER.Node node = f.Nodes[idx];
+            string name = node.Name ?? "";
+
+            bool dummyLike = name.StartsWith("Dummy", StringComparison.OrdinalIgnoreCase);
+            bool garbage = name.Any(c => c > 0x7F);
+            bool duplicate = dupNames.Contains(name);
+
+            if (!dummyLike && !garbage && !duplicate)
+                continue;
+
+            string old = node.Name;
+            node.Name = $"Dummy_r{n++:D2}";
+            Console.WriteLine($"  rename [{idx}] {old} -> {node.Name}");
+        }
+
+        return n;
+    }
+
+    // Rozbija kolizje nazw po mapowaniu. Węzeł żywy (bez Disabled) zachowuje
+    // nazwę kanoniczną, pozostałe dostają sufiks z indeksem.
+    private static int DisambiguateNodeNames(FLVER2 f)
+    {
+        int changed = 0;
+
+        var groups = f.Nodes.Select((n, i) => (n, i))
+            .GroupBy(t => t.n.Name ?? "", StringComparer.OrdinalIgnoreCase)
+            .Where(g => g.Count() > 1)
+            .ToList();
+
+        foreach (var g in groups)
+        {
+            var ordered = g
+                .OrderBy(t => t.n.Flags.HasFlag(FLVER.Node.NodeFlags.Disabled) ? 1 : 0)
+                .ThenBy(t => t.i)
+                .ToList();
+
+            for (int k = 1; k < ordered.Count; k++)
+            {
+                (FLVER.Node node, int idx) = ordered[k];
+                node.Name = $"{node.Name}_{idx}";
+                changed++;
+                Console.WriteLine($"  kolizja nazw: [{idx}] '{g.Key}' -> '{node.Name}'");
+            }
+        }
+
+        return changed;
+    }
+
+    private static void RebuildLinks(FLVER2 f)
+    {
+        for (int i = 0; i < f.Nodes.Count; i++)
+        {
+            f.Nodes[i].FirstChildIndex = -1;
+            f.Nodes[i].NextSiblingIndex = -1;
+            f.Nodes[i].PreviousSiblingIndex = -1;
+        }
+
+        var children = Enumerable.Range(0, f.Nodes.Count)
+            .GroupBy(i => (int)f.Nodes[i].ParentIndex)
+            .ToDictionary(g => g.Key, g => g.OrderBy(x => x).ToList());
+
+        foreach (var kv in children)
+        {
+            if (kv.Key < 0 || kv.Key >= f.Nodes.Count)
+                continue;
+
+            List<int> list = kv.Value;
+            f.Nodes[kv.Key].FirstChildIndex = S(list[0]);
+            for (int k = 0; k < list.Count; k++)
+            {
+                f.Nodes[list[k]].PreviousSiblingIndex = k > 0 ? S(list[k - 1]) : (short)-1;
+                f.Nodes[list[k]].NextSiblingIndex = k + 1 < list.Count ? S(list[k + 1]) : (short)-1;
+            }
+        }
     }
 
     private static void BuildSkeletons(FLVER2 f)
@@ -466,12 +516,132 @@ internal static class Program
         f.Skeletons = set;
     }
 
-    private static void FixShiftJisNames(FLVER2 f)
+    // Przemianowanie kości na nazwy donora. Indeksy i wagi siatek zostają.
+    private static void ApplyBoneMap(FLVER2 f, string path)
+    {
+        if (!File.Exists(path))
+            throw new FileNotFoundException($"brak pliku mapy kości: {path}", path);
+
+        var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (string raw in File.ReadAllLines(path))
+        {
+            string line = raw.Trim();
+            if (line.Length == 0 || line[0] == '#')
+                continue;
+
+            string[] p = line.Split(';');
+            if (p.Length < 2)
+                continue;
+
+            string src = p[0].Trim();
+            string dst = p[1].Trim();
+            if (src.Length == 0 || dst.Length == 0)
+                continue;
+
+            map[src] = dst;
+        }
+
+        if (map.Count == 0)
+            throw new InvalidDataException($"pusta mapa kości: {path}");
+
+        var present = new HashSet<string>(f.Nodes.Select(n => n.Name), StringComparer.OrdinalIgnoreCase);
+        var hashBefore = new Dictionary<string, uint>(StringComparer.OrdinalIgnoreCase);
+        foreach (var kv in map)
+            if (present.Contains(kv.Key))
+                hashBefore[kv.Key] = Crc32(kv.Key);
+
+        int renamed = 0;
+        for (int i = 0; i < f.Nodes.Count; i++)
+        {
+            FLVER.Node n = f.Nodes[i];
+            if (!map.TryGetValue(n.Name, out string? dst))
+                continue;
+            if (string.Equals(n.Name, dst, StringComparison.Ordinal))
+                continue;
+
+            Console.WriteLine($"  kość [{i}] {n.Name} -> {dst}");
+            n.Name = dst;
+            renamed++;
+        }
+
+        // dummies trzymają CRC32 nazwy kości — przemianowanie musi je zaktualizować
+        int rehashed = 0;
+        foreach (FLVER.Dummy d in f.Dummies)
+        {
+            if (d.NameHash == 0)
+                continue;
+
+            uint h = unchecked((uint)d.NameHash);
+            foreach (var kv in hashBefore)
+            {
+                if (Crc32(kv.Key) != h)
+                    continue;
+                d.NameHash = unchecked((int)Crc32(map[kv.Key]));
+                rehashed++;
+                break;
+            }
+        }
+
+        foreach (var kv in map)
+            if (!present.Contains(kv.Key))
+                Console.Error.WriteLine(
+                    $"  bones-map: brak kości źródłowej '{kv.Key}' (docelowa '{kv.Value}')");
+
+        Console.WriteLine(
+            $"bones-map: {map.Count} wpisów, przemianowano {renamed} kości, {rehashed} dummy hash");
+    }
+
+    private static string DummyParentName(FLVER2 f, FLVER.Dummy d) =>
+        d.ParentBoneIndex >= 0 && d.ParentBoneIndex < f.Nodes.Count
+            ? f.Nodes[d.ParentBoneIndex].Name
+            : "root";
+
+    // Jedno źródło prawdy dla hashy: HashDummies i Verify liczą tym samym kodem.
+    private static int DummyHash(FLVER2 f, FLVER.Dummy d)
+    {
+        uint h = Crc32($"{DummyParentName(f, d)}_{d.ReferenceID}");
+        return h == 0 ? 1 : unchecked((int)h);
+    }
+
+    private static void HashDummies(FLVER2 f)
+    {
+        foreach (FLVER.Dummy d in f.Dummies)
+            d.NameHash = DummyHash(f, d);
+    }
+
+    private static readonly uint[] Crc32Table = BuildCrc32Table();
+
+    private static uint[] BuildCrc32Table()
+    {
+        var t = new uint[256];
+        for (uint i = 0; i < 256; i++)
+        {
+            uint c = i;
+            for (int k = 0; k < 8; k++)
+                c = (c & 1) != 0 ? 0xEDB88320u ^ (c >> 1) : c >> 1;
+            t[i] = c;
+        }
+        return t;
+    }
+
+    private static uint Crc32(string s)
+    {
+        uint c = 0xFFFFFFFFu;
+        foreach (byte b in Encoding.UTF8.GetBytes(s))
+            c = Crc32Table[(c ^ b) & 0xFF] ^ (c >> 8);
+        return c ^ 0xFFFFFFFFu;
+    }
+
+    // Nagłówek może kłamać o Unicode. Reassemblujemy bajty tylko wtedy, gdy string
+    // rzeczywiście przyszedł z odczytu UTF-16 (czyli zawiera znaki spoza 0xFF).
+    private static int NormalizeNames(FLVER2 f)
     {
         Encoding sj = Encoding.GetEncoding("shift_jis");
+        int repaired = 0;
 
-        string Fix(string? s)
+        string Fix(string? s, out bool did)
         {
+            did = false;
             if (string.IsNullOrEmpty(s))
                 return s ?? "";
             if (!s.Any(c => c > 0xFF))
@@ -483,40 +653,95 @@ internal static class Program
                 bytes[2 * i] = (byte)(s[i] & 0xFF);
                 bytes[(2 * i) + 1] = (byte)(s[i] >> 8);
             }
+
             string r = sj.GetString(bytes).Trim('\0');
-            return r.Length == 0 ? s : r;
+            if (r.Length == 0)
+                return s;
+
+            did = true;
+            return r;
         }
 
-        foreach (var n in f.Nodes)
-            n.Name = Fix(n.Name);
-        foreach (var m in f.Materials)
+        for (int i = 0; i < f.Nodes.Count; i++)
         {
-            m.Name = Fix(m.Name);
-            m.MTD = Fix(m.MTD);
+            string v = Fix(f.Nodes[i].Name, out bool d);
+            f.Nodes[i].Name = v;
+            if (d) repaired++;
+        }
+        for (int i = 0; i < f.Materials.Count; i++)
+        {
+            f.Materials[i].Name = Fix(f.Materials[i].Name, out _);
+            f.Materials[i].MTD = Fix(f.Materials[i].MTD, out _);
         }
         foreach (var t in f.Materials.SelectMany(m => m.Textures))
         {
-            t.Path = Fix(t.Path);
-            t.ParamName = Fix(t.ParamName);
+            t.Path = Fix(t.Path, out _);
+            t.ParamName = Fix(t.ParamName, out _);
         }
+
+        return repaired;
     }
 
     private sealed record MapEntry(string Path, int GX);
 
-    private static Dictionary<string, MapEntry> LoadMatMap(string path)
+    private sealed class MapFile
     {
-        var d = new Dictionary<string, MapEntry>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, MapEntry> _byName = new(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, MapEntry> _byMtd = new(StringComparer.OrdinalIgnoreCase);
+
+        public IEnumerable<MapEntry> Entries => _byName.Values.Concat(_byMtd.Values);
+
+        public static string Norm(string s) =>
+            s.Trim().ToLowerInvariant().Replace("[", "").Replace("]", "").Replace(" ", "");
+
+        public void AddName(string key, MapEntry e) => _byName[Norm(key)] = e;
+
+        public void AddMtd(string key, MapEntry e) => _byMtd[Norm(key)] = e;
+
+        public bool TryMatchName(string key, out MapEntry entry) => Match(_byName, key, out entry);
+
+        public bool TryMatchMtd(string key, out MapEntry entry) => Match(_byMtd, key, out entry);
+
+        private static bool Match(Dictionary<string, MapEntry> dict, string key, out MapEntry entry)
+        {
+            string n = Norm(key);
+
+            if (dict.TryGetValue(n, out entry!))
+                return true;
+
+            foreach (var kv in dict)
+            {
+                if (kv.Key.IndexOfAny(new[] { '*', '?' }) < 0)
+                    continue;
+
+                string pattern = "^" + Regex.Escape(kv.Key)
+                    .Replace("\\*", ".*").Replace("\\?", ".") + "$";
+
+                if (Regex.IsMatch(n, pattern))
+                {
+                    entry = kv.Value;
+                    return true;
+                }
+            }
+
+            entry = null!;
+            return false;
+        }
+    }
+
+    private static MapFile LoadMatMap(string path)
+    {
+        var m = new MapFile();
 
         if (!File.Exists(path))
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
             File.WriteAllText(path,
-                "# DS3 MTD ; ER MATXML ; gxIndex\n" +
+                "# DS3 MTD lub n:<nazwa materiału> ; ER MATXML ; gxIndex\n" +
                 "# tokeny: {CID} = cXXXX, {CIDU} = CXXXX, {ID} = XXXX\n" +
-                "# kolumna z .mtd = klucz, kolumna z .matxml = ścieżka docelowa\n" +
-                "C[ARSN].mtd;N:\\GR\\data\\Material\\mtd\\Chr\\{CID}\\{CID}_000.matxml;0\n");
+                "# prefiks 'n:' = klucz po nazwie materiału, bez prefiksu = nazwa pliku MTD\n" +
+                "n:05 - Default;N:\\GR\\data\\Material\\mtd\\Chr\\{CID}\\{CID}_mat0.matxml;0\n");
             Console.Error.WriteLine($"brak {path} — utworzono szablon");
-            return d;
+            return m;
         }
 
         foreach (string raw in File.ReadAllLines(path))
@@ -528,43 +753,82 @@ internal static class Program
             string[] p = line.Split(';');
             if (p.Length < 3)
                 continue;
-
-            string? keyCol = p.FirstOrDefault(c => c.TrimEnd().EndsWith(".mtd", StringComparison.OrdinalIgnoreCase));
-            string? pathCol = p.FirstOrDefault(c => c.TrimEnd().EndsWith(".matxml", StringComparison.OrdinalIgnoreCase));
-            if (keyCol == null || pathCol == null)
+            if (!int.TryParse(p[2].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int gx))
                 continue;
 
-            int gx = 0;
-            foreach (string c in p)
-                if (!ReferenceEquals(c, keyCol) && !ReferenceEquals(c, pathCol)
-                    && int.TryParse(c.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int g))
-                {
-                    gx = g;
-                    break;
-                }
+            string key = p[0].Trim();
+            string target = p[1].Trim();
+            if (key.Length == 0 || target.Length == 0)
+                continue;
 
-            string key = Path.GetFileName(keyCol.Trim());
-            if (key.Length > 0)
-                d[key] = new MapEntry(pathCol.Trim(), gx);
+            var e = new MapEntry(target, gx);
 
-            // dodatkowy klucz po nazwie materiału (pierwsza kolumna bez .mtd/.matxml i bez cyfr)
-            foreach (string c in p)
+            if (key.StartsWith("n:", StringComparison.OrdinalIgnoreCase))
             {
-                string t = c.Trim();
-                if (ReferenceEquals(c, keyCol) || ReferenceEquals(c, pathCol) || t.Length == 0)
-                    continue;
-                if (t.EndsWith(".mtd", StringComparison.OrdinalIgnoreCase)
-                    || t.EndsWith(".matxml", StringComparison.OrdinalIgnoreCase))
-                    continue;
-                if (int.TryParse(t, NumberStyles.Integer, CultureInfo.InvariantCulture, out _))
-                    continue;
-                d.TryAdd("n:" + t, new MapEntry(pathCol.Trim(), gx));
-                break;
+                string name = key[2..].Trim();
+                if (name.Length > 0)
+                    m.AddName(name, e);
+            }
+            else
+            {
+                m.AddMtd(Path.GetFileName(key), e);
             }
         }
 
-        if (d.Count == 0)
-            Console.Error.WriteLine($"UWAGA: {path} nie zawiera żadnego wpisu");
-        return d;
+        return m;
+    }
+
+    private static void WriteAudit(string path, FLVER2 f, string[] srcMtd)
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine($"węzły: {f.Nodes.Count}");
+        sb.AppendLine();
+
+        for (int i = 0; i < f.Nodes.Count; i++)
+        {
+            FLVER.Node n = f.Nodes[i];
+            sb.AppendLine($"[{i,3}] flags={(int)n.Flags,-5} ({n.Flags}) parent={n.ParentIndex} " +
+                          $"child={n.FirstChildIndex} next={n.NextSiblingIndex} " +
+                          $"prev={n.PreviousSiblingIndex}  {n.Name}");
+        }
+
+        sb.AppendLine();
+        sb.AppendLine("materiały:");
+        for (int i = 0; i < f.Materials.Count; i++)
+        {
+            FLVER2.Material m = f.Materials[i];
+            sb.AppendLine($"[{i}] name='{m.Name}' src='{srcMtd[i]}' out='{m.MTD}' " +
+                          $"matbin={m.Index} gx={m.GXIndex}");
+        }
+
+        sb.AppendLine();
+        sb.AppendLine("dummies:");
+        for (int i = 0; i < f.Dummies.Count; i++)
+        {
+            FLVER.Dummy d = f.Dummies[i];
+            sb.AppendLine($"[{i,3}] refID={d.ReferenceID} parent={d.ParentBoneIndex} " +
+                          $"attach={d.AttachBoneIndex} hash=0x{d.NameHash:X8} " +
+                          $"oczekiwany=0x{DummyHash(f, d):X8}");
+        }
+
+        var dupes = f.Nodes.GroupBy(n => n.Name, StringComparer.OrdinalIgnoreCase)
+            .Where(g => g.Count() > 1).Select(g => g.Key).ToList();
+        sb.AppendLine();
+        sb.AppendLine($"zduplikowane nazwy: {dupes.Count}" +
+                      (dupes.Count > 0 ? " -> " + string.Join(", ", dupes) : ""));
+
+        var orphans = f.Nodes.Select((n, i) => (n, i))
+            .Where(t => t.n.ParentIndex < 0
+                        && !t.n.Flags.HasFlag(FLVER.Node.NodeFlags.Disabled)
+                        && t.i != 0)
+            .Select(t => t.i).ToList();
+        sb.AppendLine($"osierocone węzły (parent -1): {orphans.Count}" +
+                      (orphans.Count > 0 ? " -> " + string.Join(", ", orphans) : ""));
+
+        var gxHist = f.Materials.GroupBy(m => m.GXIndex)
+            .OrderBy(g => g.Key).Select(g => $"gx{g.Key}={g.Count()}");
+        sb.AppendLine($"rozkład gx: {string.Join(", ", gxHist)}");
+
+        File.WriteAllText(path, sb.ToString(), new UTF8Encoding(false));
     }
 }

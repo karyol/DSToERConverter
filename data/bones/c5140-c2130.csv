@@ -1,19 +1,28 @@
-# DS3 c5140 (Pontiff) -> ER c2130 (Morgott)
-# lewa kolumna = nazwa kości w źródle, prawa = nazwa w szkielecie donora
-# indeksy i wagi siatek zostają nietknięte, zmienia się tylko nazwa
-# Master zostaje bez zmian: ER też ma węzeł Master, a Pelvis źródła już trafia w Pelvis donora
-#
-# broń
+# źródło (c5140) ; cel (c2130)
+# Master nie istnieje u donora — korzeniem jest Pelvis, więc Master idzie w L_Hip,
+# a Pelvis zachowuje nazwę, żeby uda i kręgosłup miały zgodnych rodziców.
+Master;L_Hip
+Throw_Target;Throw_Target1
 L_Weapon001;L_Sword
-L_Weapon002;L_Sword
 R_Weapon001;R_Wand
-R_Weapon002;R_Wand
-# skrzydła (oba warianty pisowni, brakujące źródła narzędzie tylko zgłosi)
-L_Wing01;L_Wing1
-L_Wing02;L_Wing2
+Neck1;Jaw_Pivot
 L wing01;L_Wing1
 L wing02;L_Wing2
-R_Wing01;R_Wing1
-R_Wing02;R_Wing2
+L wing0202;L_Wing2_02
+L wing0203;L_Wing2_03
+L wing03;L_Wing3
+L wing0302;L_Wing3_02
+L wing0303;L_Wing3_03
+L wing04;L_Wing4
+L wing0402;L_Wing4_02
+L wing0403;L_Wing4_03
 R wing01;R_Wing1
 R wing02;R_Wing2
+R wing0202;R_Wing2_02
+R wing0203;R_Wing2_03
+R wing03;R_Wing3
+R wing0302;R_Wing3_02
+R wing0303;R_Wing3_03
+R wing04;R_Wing4
+R wing0402;R_Wing4_02
+R wing0403;R_Wing4_03
