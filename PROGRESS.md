@@ -54,3 +54,53 @@ Komunikaty narzedzi po angielsku (znaki spoza ASCII psuly skrypty).
 - `c3010` nie istnieje w DS3; odpowiedniki `c1100`, `c5010`.
 - Tekstury DS3 sa w `c5140.texbnd.dcx`, nie w chrbnd.
 - Dumpy wejsciowe bywaja puste lub UTF-16 — uzywac audytu.
+
+## 2026-12-14 — Etap 1, runda 4: hashe domknięte, zostały nazwy i matmapa
+
+Stan po przebudowie z poprawkami (attach → rename → bones-map → rozbijanie kolizji,
+wspólne `DummyHash` w `HashDummies` i `Verify`):
+
+- hashe dummy: **0 złych** na 92 — temat zamknięty, oba miejsca liczą tą samą funkcją
+- kolizja `Throw_Target1` rozbita: 1 zachowuje nazwę, 115 dostaje `Throw_Target1_115`
+- `Head` (72) przeżył rename, `hood` podpięty na 72, `fga00135` na 19
+- 14 osieroconych węzłów podpiętych, w tym meshe 97/100/101/106 na 0
+- FAIL zduplikowanych nazw: **1 grupa** (`?0?0?0?0?0?00`) — rename objął tylko
+  `dummyParents`, a 98/99/104/105 to kości pomocnicze szmat, których żaden dummy
+  nie wskazuje, więc zostały z nazwami-śmieciami
+- matmapa: **0 dopasowań na 6 materiałów**, mimo kluczy `C[ARSN].mtd` — parser
+  wymagał 3 kolumn, a CSV ma 2, więc odrzucił każdą linię
+
+Poprawki naniesione: rename po wszystkich węzłach (Dummy* / znaki spoza ASCII / `?` /
+duplikat), `DisambiguateNodeNames` powtarzany do pełnej unikalności, `gx` opcjonalny,
+`Verify` wypisuje indeksy duplikatów. Do potwierdzenia po przebudowie.
+
+## 2026-12-14 — Etap 1, runda 5: struktura i nazwy CZYSTE, matmapa do naprawy
+
+Audyt w całości zielony — 10/10 OK, w tym 0 zduplikowanych nazw i 0 złych hashy
+na 92 dummy. Nazwy-śmieci 98/99/104/105 przemianowane na Dummy_r03..r06,
+`Head` nietknięty, kaptur na 72, `fga00135` na 19.
+
+Jedyny otwarty punkt: **matmapa odrzucona w całości** (`0 wpisów, pominięto 5 linii`).
+Przyczyna: plik ma cztery kolumny `nazwa;MTD;ścieżka;gx`, a parser czytał kolumnę 1
+jako ścieżkę. Wszystkie 6 materiałów poszło na nieistniejące ścieżki zastępcze
+`Chr\c9010\c9010_matN.matxml`.
+
+Poprawka: parser rozpoznaje format po zawartości — kolumna ze ścieżką jest celem,
+ostatnia liczbowa to gx, kolumny `*.mtd` to aliasy, kolumna 0 to nazwa materiału
+(chyba że kończy się na `.mtd`, wtedy klucz MTD). Do potwierdzenia.
+
+## 2026-12-14 — Etap 1, runda 6: matmapa dopasowana, wykryty błąd komentarzy
+
+Audyt 10/10 OK, w tym 0 duplikatów i 0 złych hashy. Matmapa wreszcie się ładuje,
+ale wiersz `#00# wings` był zjadany jako komentarz (linia zaczyna się od `#`),
+przez co skrzydła trafiały po aliasie MTD od `07 - Default` w `fabric_norich`
+zamiast we własny `Fabric_fur_cloth`.
+
+Poprawka: komentarz rozpoznawany tylko jako linia z `#` bez `;`.
+Oczekiwane po przebudowie: 10 wpisów, 6/6 dopasowań po nazwie, gx0=5, gx1=1.
+
+Uwagi na etap renderu (nie blokują etapu A):
+- `Master -> L_Hip` daje korzeń o nazwie `L_Hip` z `Pelvis` jako dzieckiem,
+  odwrotnie niż u donora — przy animacjach może dojść podwójna transformacja
+- mat0 i mat5 dzielą matbin 0 (odziedziczone po źródle), więc miecz dostanie
+  parametry tkaniny
