@@ -79,8 +79,10 @@ internal static class Program
         if (repaired > 0)
             Console.WriteLine($"naprawiono nazw z UTF-16-bajtów: {repaired}");
 
-        // źródłowe MTD do audytu (przed nadpisaniem)
+        // źródłowe MTD i DummyOwner do audytu / zachowania (przed nadpisaniem)
         var srcMtd = f.Materials.Select(m => m.MTD ?? "").ToArray();
+        var srcOwners = new HashSet<int>(Enumerable.Range(0, f.Nodes.Count)
+            .Where(i => f.Nodes[i].Flags.HasFlag(FLVER.Node.NodeFlags.DummyOwner)));
 
         f.Header.Version = DstVersion;
         f.Header.Unicode = true;
@@ -89,6 +91,9 @@ internal static class Program
         var map = LoadMatMap(mapPath);
 
         var meshNodes = new HashSet<int>(f.Meshes.Select(m => m.NodeIndex));
+
+        // DummyOwner: rodzic OR attach-target — wariant permisywny z docs/FLAGS.md.
+        // Używane TYLKO przy flagach; rename ma własny, węższy filtr.
         var dummyParents = new HashSet<int>(f.Dummies
             .SelectMany(d => new[] { (int)d.ParentBoneIndex, (int)d.AttachBoneIndex })
             .Where(i => i >= 0));
@@ -109,7 +114,7 @@ internal static class Program
 
         if (renameDummies)
         {
-            int renamed = RenameDummyNodes(f, dummyParents);
+            int renamed = RenameDummyNodes(f);
             Console.WriteLine($"przemianowano węzłów dummy: {renamed}");
         }
 
@@ -146,18 +151,18 @@ internal static class Program
 
             bool leafByName = BoneOnlyHints.Any(h =>
                 n.Name.IndexOf(h, StringComparison.OrdinalIgnoreCase) >= 0);
-            bool branching = f.Nodes.Any(o => o.ParentIndex == i) || dummyParents.Contains(i);
+            bool branching = f.Nodes.Any(o => o.ParentIndex == i);
 
             if (meshNodes.Contains(i))
             {
                 n.Flags = FLVER.Node.NodeFlags.Mesh;
-                if (!leafByName && branching)
+                if (srcOwners.Contains(i) || (!leafByName && branching))
                     n.Flags |= FLVER.Node.NodeFlags.DummyOwner;
                 continue;
             }
 
             n.Flags = FLVER.Node.NodeFlags.Bone;
-            if (!leafByName && branching)
+            if (srcOwners.Contains(i) || (!leafByName && (branching || dummyParents.Contains(i))))
                 n.Flags |= FLVER.Node.NodeFlags.DummyOwner;
         }
 
@@ -179,18 +184,19 @@ internal static class Program
         }
 
         string[] keys = f.Materials.Select((m, i) => Path.GetFileName(srcMtd[i])).ToArray();
+
+        // przejście 1: rozwiąż MTD. nazwa materiału ma pierwszeństwo,
+        // MTD jest tylko fallbackiem, bo mat0 i mat5 dzielą ten sam klucz
+        var resolved = new string[f.Materials.Count];
+        var wantedGx = new int[f.Materials.Count];
         int unmatched = 0;
 
         for (int i = 0; i < f.Materials.Count; i++)
         {
             FLVER2.Material m = f.Materials[i];
-            int first = Array.FindIndex(keys, k =>
-                string.Equals(k, keys[i], StringComparison.OrdinalIgnoreCase));
-
-            // nazwa materiału ma pierwszeństwo — MTD jest tylko fallbackiem,
-            // bo mat0 i mat5 dzielą ten sam klucz MTD
             MapEntry? hit = null;
             string via = "";
+
             if (map.TryMatchName(m.Name ?? "", out MapEntry byName))
             {
                 hit = byName;
@@ -205,23 +211,35 @@ internal static class Program
             if (hit != null)
             {
                 string raw = Resolve(hit.Path, model);
-                m.MTD = NormalizeMtd(raw, out bool changed);
+                resolved[i] = NormalizeMtd(raw, out bool changed);
                 if (changed)
-                    Console.WriteLine($"  [{i}] ścieżka poprawiona: {raw} -> {m.MTD}");
-                m.Index = first >= 0 ? first : i;
-                m.GXIndex = hit.GX >= 0 && hit.GX < gxCount ? hit.GX : 0;
-                Console.WriteLine($"  [{i}] {via}:{m.Name} -> {m.MTD} (matbin {m.Index}, gx {m.GXIndex})");
+                    Console.WriteLine($"  [{i}] ścieżka poprawiona: {raw} -> {resolved[i]}");
+                wantedGx[i] = hit.GX;
+                Console.WriteLine($"  [{i}] {via}:{m.Name} -> {resolved[i]} (gx {hit.GX})");
             }
             else
             {
                 unmatched++;
-                m.MTD = Resolve(
+                resolved[i] = Resolve(
                     "N:\\GR\\data\\Material\\mtd\\Chr\\{CID}\\{CID}_mat" + i + ".matxml", model);
-                m.Index = first >= 0 ? first : i;
-                m.GXIndex = 0;
-                Console.Error.WriteLine($"  brak wpisu: [{i}] name='{m.Name}' mtd='{m.MTD}' key='{keys[i]}'");
+                wantedGx[i] = 0;
+                Console.Error.WriteLine($"  brak wpisu: [{i}] name='{m.Name}' mtd='{resolved[i]}' key='{keys[i]}'");
             }
         }
+
+        // przejście 2: matbin dzielimy tylko przy identycznej ścieżce MTD,
+        // nie przy samym kluczu źródłowym — inaczej różne MTD trafiają na jeden matbin
+        for (int i = 0; i < f.Materials.Count; i++)
+        {
+            int first = Array.FindIndex(resolved, r =>
+                string.Equals(r, resolved[i], StringComparison.OrdinalIgnoreCase));
+
+            f.Materials[i].MTD = resolved[i];
+            f.Materials[i].Index = first >= 0 ? first : i;
+            f.Materials[i].GXIndex = wantedGx[i] >= 0 && wantedGx[i] < gxCount ? wantedGx[i] : 0;
+            Console.WriteLine($"  [{i}] matbin {f.Materials[i].Index}, gx {f.Materials[i].GXIndex}");
+        }
+
         if (unmatched > 0)
             Console.Error.WriteLine(
                 $"UWAGA: {unmatched} materiałów bez wpisu w matmap.csv — użyto ścieżek zastępczych");
@@ -331,6 +349,9 @@ internal static class Program
         Check("wszystkie MTD wskazują N:\\GR", r.Materials.All(m => m.MTD.Contains("\\GR\\")));
         Check("brak MTD z niepodstawionym tokenem",
             r.Materials.All(m => !m.MTD.Contains('{') && !m.MTD.Contains('}')));
+        Check("materiały o tym samym matbinie mają identyczne MTD",
+            r.Materials.GroupBy(m => m.Index).All(g =>
+                g.Select(m => m.MTD).Distinct(StringComparer.OrdinalIgnoreCase).Count() == 1));
 
         var dupes = r.Nodes.Select((n, i) => (n.Name, i))
             .GroupBy(t => t.Name, StringComparer.OrdinalIgnoreCase)
@@ -397,7 +418,9 @@ internal static class Program
     // Rename obejmuje każdy węzeł z nazwą, która jest nie do przyjęcia:
     // Dummy*, znaki spoza ASCII, '?' albo duplikat. Czyste nazwy kości
     // (Head, Spine2, weapon1, Body_Model...) zostają nietknięte.
-    private static int RenameDummyNodes(FLVER2 f, HashSet<int> dummyParents)
+    // UWAGA: attach-target NIE wystarcza — prawie każda kość jest czyimś
+    // attach-targetem i rename zjadłby cały szkielet.
+    private static int RenameDummyNodes(FLVER2 f)
     {
         var dupNames = f.Nodes
             .GroupBy(n => n.Name ?? "", StringComparer.OrdinalIgnoreCase)
@@ -702,9 +725,45 @@ internal static class Program
         public static string Norm(string s) =>
             s.Trim().ToLowerInvariant().Replace("[", "").Replace("]", "").Replace(" ", "");
 
-        public void AddName(string key, MapEntry e) => _byName[Norm(key)] = e;
+        // "C[ARSN].mtd" rozwija się na formę bez nawiasów ORAZ na CA/CR/CS/CN
+        private static IEnumerable<string> Variants(string key)
+        {
+            var results = new List<string> { Norm(key) };
+            var queue = new Queue<string>();
+            queue.Enqueue(key);
 
-        public void AddMtd(string key, MapEntry e) => _byMtd[Norm(key)] = e;
+            while (queue.Count > 0)
+            {
+                string cur = queue.Dequeue();
+                int open = cur.IndexOf('[');
+                int close = open >= 0 ? cur.IndexOf(']', open) : -1;
+                if (open < 0 || close < 0)
+                    continue;
+
+                string prefix = cur[..open];
+                string suffix = cur[(close + 1)..];
+                for (int k = open + 1; k < close; k++)
+                {
+                    string v = prefix + cur[k] + suffix;
+                    results.Add(Norm(v));
+                    queue.Enqueue(v);
+                }
+            }
+
+            return results;
+        }
+
+        public void AddName(string key, MapEntry e)
+        {
+            foreach (string v in Variants(key))
+                _byName[v] = e;
+        }
+
+        public void AddMtd(string key, MapEntry e)
+        {
+            foreach (string v in Variants(key))
+                _byMtd[v] = e;
+        }
 
         public bool TryMatchName(string key, out MapEntry entry) => Match(_byName, key, out entry);
 
@@ -747,10 +806,10 @@ internal static class Program
         if (!File.Exists(path))
         {
             File.WriteAllText(path,
-                "# nazwa materiału ; DS3 MTD ; ER MATXML ; [gxIndex, domyślnie 0]\n" +
+                "# nazwa materiału ; DS3 MTD ; ER MATXML ; [gxIndex, domyślnie 0] ; [donor]\n" +
                 "# tokeny: {CID} = cXXXX, {CIDU} = CXXXX, {ID} = XXXX\n" +
                 "# kolumna 0 = nazwa materiału (albo klucz MTD, gdy kończy się na .mtd)\n" +
-                "05 - Default;C[ARSN].mtd;N:\\GR\\data\\Material\\mtd\\Chr\\matxml\\C[{CID}]_fabric.matxml;0\n");
+                "05 - Default;C[ARSN].mtd;N:\\GR\\data\\Material\\mtd\\Chr\\matxml\\C[{CID}]_fabric.matxml;0;fabric\n");
             Console.Error.WriteLine($"brak {path} — utworzono szablon");
             return m;
         }
@@ -759,28 +818,22 @@ internal static class Program
 
         foreach (string raw in File.ReadAllLines(path))
         {
-            string line = raw.Trim();
+            string line = raw.TrimStart('\uFEFF').Trim();
+            if (line.Length == 0)
+                continue;
 
-            // komentarz to linia z '#' i BEZ separatora — nazwy typu "#00# wings"
+            // komentarz to linia z '#' i BEZ ścieżki — nazwy typu "#00# wings"
             // też zaczynają się od '#' i muszą przetrwać
-            if (line.Length == 0 || (line[0] == '#' && !line.Contains(';')))
+            bool hasPath = line.Contains(".matxml", StringComparison.OrdinalIgnoreCase)
+                           || line.Contains('\\');
+            if (line[0] == '#' && !hasPath)
                 continue;
 
             string[] p = line.Split(';');
 
-            // ostatnia kolumna jest gx tylko wtedy, gdy da się sparsować
-            int end = p.Length;
-            int gx = 0;
-            if (end > 2 && int.TryParse(p[end - 1].Trim(), NumberStyles.Integer,
-                                        CultureInfo.InvariantCulture, out int parsedGx))
-            {
-                gx = parsedGx;
-                end--;
-            }
-
             // kolumna docelowa to ta ze ścieżką — reszta to klucze i aliasy
             int pathIdx = -1;
-            for (int k = 1; k < end; k++)
+            for (int k = 1; k < p.Length; k++)
             {
                 string c = p[k].Trim();
                 if (c.Contains('\\') || c.EndsWith(".matxml", StringComparison.OrdinalIgnoreCase))
@@ -794,6 +847,17 @@ internal static class Program
             {
                 skipped++;
                 continue;
+            }
+
+            // gx: pierwsza kolumna liczbowa ZA ścieżką; dalsze kolumny (donor) ignorujemy
+            int gx = 0;
+            for (int k = pathIdx + 1; k < p.Length; k++)
+            {
+                if (int.TryParse(p[k].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsedGx))
+                {
+                    gx = parsedGx;
+                    break;
+                }
             }
 
             string target = p[pathIdx].Trim();

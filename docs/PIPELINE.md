@@ -18,9 +18,10 @@
 | Co | Gdzie | W repo |
 |---|---|---|
 | `matmap.csv` | `data/matmap.csv` | tak |
+| mapa kości | `data/bones/<src>-<donor>.csv` | tak |
 | audit + run log | `data/logs/` | tak |
 | dumpy FLVER, `api.txt` | `data/dumps/` | tak |
-| wejścia/wyjścia FLVER | `data/flver/` | nie |
+| wejścia/wyjścia FLVER | `data/work/` | nie |
 | paczki, `regulation.ported.bin` | `data/out/` | nie |
 
 Ścieżki do `matmap.csv` i `data/` są absolutne, liczone od katalogu, w którym leży `matmap.csv`
@@ -35,10 +36,14 @@ Nie ma ręcznego wpisywania ścieżek.
 ## Argumenty FlverConv
 
 FlverConv <in.flver> <out.flver> <matmap.csv> [--model NNNN] [--audit plik]
-[--no-hash] [--rename-dummies] [--attach-orphans|--attach-master]
+[--bones-map plik] [--no-hash] [--rename-dummies] [--attach-orphans]
 [--rebuild-links] [--dump-mats]
 
-Pipeline zawsze przekazuje: `--model`, `--audit`, `--dump-mats`, `--rename-dummies`, tryb attach z `Settings`.
+Pipeline zawsze przekazuje: `--model`, `--audit`, `--dump-mats`, `--rename-dummies`,
+`--attach-orphans` i `--bones-map` ze `Settings`.
+
+`--attach-master` nie istnieje — `--attach-orphans` sam kieruje siatki na `Master`,
+`hood` na `Head`, a kości szmat na `Spine2`. Węzeł 0 nigdy nie jest przepinowany.
 
 ## Argumenty matclone
 
@@ -52,7 +57,7 @@ matclone --matmap <csv> --er \<dir> --out \<dir> --model <id> --src <ds3.flver> 
 |---|---|---|
 | 0 | OK | kontynuuj |
 | 1 | weryfikacja nie przeszła | przerwij, pokaż linie `FAIL` |
-| 2 | złe argumenty | przerwij |
+| 2 | złe argumenty, brak pliku wejściowego, błąd matmapy lub bones-map | przerwij |
 | 3 | liczba węzłów > `short.MaxValue` | przerwij |
 
 Dodatkowo linia wyjścia zawierająca `FAIL` blokuje etap niezależnie od kodu.
@@ -61,7 +66,7 @@ Dodatkowo linia wyjścia zawierająca `FAIL` blokuje etap niezależnie od kodu.
 
 - `DataDir`, `MatMap` — wyliczane automatycznie
 - `FlverConv`, `PortKit` — wyliczane automatycznie z `bin\`
-- `AttachMode` (`Smart` → `--attach-orphans`, `Master` → `--attach-master`)
+- `BonesMap` — wyliczane z `data/bones/<src>-<donor>.csv`
 - `DonorId`, `IdFrom`, `IdTo`
 
-`Settings.Validate()` sprawdza komplet przed startem; braki zatrzymują pipeline z listą powodów.
+`Settings.Validate()` sprawdza komplet przed startem; brakujące pozycje zatrzymują pipeline z listą powodów.
