@@ -47,7 +47,7 @@ internal static class MatClone
 
         foreach (string old in Directory.EnumerateFiles(matOut, "*.matbin"))
             File.Delete(old);
-            
+
         foreach (string old in Directory.EnumerateFiles(matOut, "*.matxml"))
             File.Delete(old);
 
@@ -65,8 +65,12 @@ internal static class MatClone
             }
 
             string outPath = Subst(row.Er, model);
-            string matName = MatName(outPath);
-            string outStem = outPath[..^".matxml".Length];
+
+            // Nazwa pliku bez nawiasów — TpfRename dopasowuje matbin po stemie MTD,
+            // a FlverConv normalizuje MTD do cXXXX_nazwa. C[c9010]_x -> c9010_x.
+            string outFile = NormalizeFileName(Path.GetFileName(outPath));
+            string matName = MatName(outFile);
+            string outFull = Path.Combine(Path.GetDirectoryName(outPath) ?? "", matName + "." + ext);
 
             (byte[] Bytes, string Name)? hit = null;
             foreach (string cand in CandidateNames(Path.GetFileName(outPath), donor, row.Donor))
@@ -105,7 +109,7 @@ internal static class MatClone
             }
 
             File.WriteAllBytes(Path.Combine(matOut, $"{matName}.{ext}"), blob);
-            Console.WriteLine($"MAT;{m.Name};{outStem}.{ext};{row.Gx}");
+            Console.WriteLine($"MAT;{m.Name};{outFull};{row.Gx}");
             ok++;
         }
 
@@ -115,6 +119,9 @@ internal static class MatClone
 
         return fail == 0 ? 0 : 1;
     }
+
+    private static string NormalizeFileName(string file) =>
+        Regex.Replace(file, @"^C\[(c\d{4})\]_", "$1_");
 
     private static string Subst(string t, int id) => t
         .Replace("{CIDU}", $"C{id:D4}")

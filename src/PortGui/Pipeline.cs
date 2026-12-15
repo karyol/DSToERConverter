@@ -71,12 +71,18 @@ internal sealed class Pipeline
             string srcFlver = Directory.EnumerateFiles(unpacked, "*.flver", Deep).FirstOrDefault()
                 ?? throw new FileNotFoundException("brak flver w chrbnd");
 
+            // mapa kości jest obowiązkowa — bez niej model zostaje na nazwach DS3
+            string bonesMap = Path.Combine(_s.DataDir, "bones", $"c{_src:D4}-c{_s.DonorId:D4}.csv");
+            if (!File.Exists(bonesMap))
+                throw new FileNotFoundException($"brak mapy kości: {bonesMap}");
+
             string dstFlver = Path.Combine(pack, $"c{_dst:D4}.flver");
             string attach = _s.Attach == AttachMode.Smart ? "--attach-orphans" : "--attach-master";
             string convOut = await Tool(_s.FlverConv,
                 srcFlver, dstFlver, _s.MatMap,
                 "--model", _dst.ToString(),
                 "--audit", audit,
+                "--bones-map", bonesMap,
                 "--dump-mats", "--rename-dummies", attach);
             File.AppendAllText(runLog, convOut, new UTF8Encoding(false));
 
@@ -99,7 +105,7 @@ internal sealed class Pipeline
                 "--src", srcFlver, "--donor", _s.DonorId.ToString());
             File.AppendAllText(runLog, matOut, new UTF8Encoding(false));
 
-            // 4. szkielet/animacje
+            // 4. szkielet/animacje — donor, bo model ma już nazwy kości donora
             string? srcAni = Path.Combine(_s.Ds3Dir, "chr", $"c{_src:D4}.anibnd.dcx");
             if (!File.Exists(srcAni)) srcAni = Path.Combine(_s.Ds3Dir, "chr", $"c{_src:D4}.anibnd");
             string dstAni = Path.Combine(pack, $"c{_dst:D4}.anibnd.dcx");
@@ -107,7 +113,8 @@ internal sealed class Pipeline
             {
                 await Tool(_s.PortKit,
                     "anibnd", "--src", srcAni, "--out", dstAni,
-                    "--model", _dst.ToString(), "--dst-id", _dst.ToString());
+                    "--dst-id", _dst.ToString(),
+                    "--er", _s.ErDir, "--donor", _s.DonorId.ToString());
             }
             else _log("UWAGA: brak anibnd w źródle");
 

@@ -23,6 +23,7 @@
 | dumpy FLVER, `api.txt` | `data/dumps/` | tak |
 | wejścia/wyjścia FLVER | `data/work/` | nie |
 | paczki, `regulation.ported.bin` | `data/out/` | nie |
+| tekstury (`tpf`) | `$ds3\chr\c<src>.texbnd.dcx` | WitchyBND, tpf w środku |
 
 Ścieżki do `matmap.csv` i `data/` są absolutne, liczone od katalogu, w którym leży `matmap.csv`
 (`Settings.Resolve`). Katalog roboczy procesu nie ma znaczenia.
@@ -70,3 +71,18 @@ Dodatkowo linia wyjścia zawierająca `FAIL` blokuje etap niezależnie od kodu.
 - `DonorId`, `IdFrom`, `IdTo`
 
 `Settings.Validate()` sprawdza komplet przed startem; brakujące pozycje zatrzymują pipeline z listą powodów.
+
+## Etap tekstur (osobno od chrbnd)
+
+1. Skopiuj `c<src>.texbnd.dcx` do `data\out\texbnd\` — WitchyBND rozpakowuje obok pliku,
+   więc nie ruszamy katalogu gry.
+2. `tpfrename --flver <src.flver> --tpf <tpf z texbnd> --mats <out mat> --out <out.tpf>`.
+3. Spakuj TPF do `c<dst>_h.texbnd.dcx` o układzie wpisów skopiowanym z donorskiego
+   `c<donor>_h.texbnd.dcx`.
+4. **TPF nie trafia do katalogu pakowanego jako chrbnd.** W chrbnd siedzi tylko flver,
+   anibnd i behbnd.
+
+## Sprzątanie
+
+Kopie robocze w `data\out\texbnd\` i `data\out\mat\` są jednorazowe — docelowo sprząta je
+kod na końcu etapu. Katalog gry pozostaje nietknięty.

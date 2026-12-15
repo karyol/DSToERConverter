@@ -1,7 +1,7 @@
 ﻿// FlverConv — konwersja FLVER 0x20014 (DS3) -> 0x2001A (ER)
 // Użycie: FlverConv <in.flver> <out.flver> <matmap.csv> [--model 9010] [--audit raport.txt]
-//         [--no-hash] [--rename-dummies] [--attach-orphans] [--rebuild-links] [--dump-mats]
-//         [--bones-map data/bones/c5140-c2130.csv]
+//         [--no-hash] [--rename-dummies] [--attach-orphans|--attach-master]
+//         [--rebuild-links] [--dump-mats] [--bones-map data/bones/c5140-c2130.csv]
 using SoulsFormats;
 using System.Globalization;
 using System.Text;
@@ -24,8 +24,8 @@ internal static class Program
         {
             Console.Error.WriteLine(
                 "FlverConv <in.flver> <out.flver> <matmap.csv> [--model 9010] [--audit raport.txt] " +
-                "[--no-hash] [--rename-dummies] [--attach-orphans] [--rebuild-links] [--dump-mats] " +
-                "[--bones-map mapa.csv]");
+                "[--no-hash] [--rename-dummies] [--attach-orphans|--attach-master] " +
+                "[--rebuild-links] [--dump-mats] [--bones-map mapa.csv]");
             return 2;
         }
 
@@ -58,7 +58,8 @@ internal static class Program
         bool hashDummies = !args.Contains("--no-hash");
         bool renameDummies = args.Contains("--rename-dummies");
         bool attachOrphans = args.Contains("--attach-orphans");
-        bool rebuildLinks = args.Contains("--rebuild-links") || attachOrphans;
+        bool attachMaster = args.Contains("--attach-master");
+        bool rebuildLinks = args.Contains("--rebuild-links") || attachOrphans || attachMaster;
         bool dumpMats = args.Contains("--dump-mats");
 
         FLVER2 f = FLVER2.Read(inPath);
@@ -110,6 +111,11 @@ internal static class Program
         {
             int moved = AttachOrphans(f);
             Console.WriteLine($"podpięto osieroconych węzłów: {moved}");
+        }
+        else if (attachMaster)
+        {
+            int moved = AttachMaster(f);
+            Console.WriteLine($"podpięto osieroconych węzłów (master): {moved}");
         }
 
         if (renameDummies)
@@ -410,6 +416,25 @@ internal static class Program
             n.ParentIndex = S(p);
             changed++;
             Console.WriteLine($"  podpięto [{i}] '{n.Name}' -> [{p}]");
+        }
+
+        return changed;
+    }
+
+    // Wariant --attach-master: każdy osierocony węzeł na Master (0), bez heurystyk.
+    private static int AttachMaster(FLVER2 f)
+    {
+        int changed = 0;
+
+        for (int i = 1; i < f.Nodes.Count; i++)
+        {
+            FLVER.Node n = f.Nodes[i];
+            if (n.ParentIndex >= 0 || n.Flags.HasFlag(FLVER.Node.NodeFlags.Disabled))
+                continue;
+
+            n.ParentIndex = 0;
+            changed++;
+            Console.WriteLine($"  podpięto (master) [{i}] '{n.Name}' -> [0]");
         }
 
         return changed;
